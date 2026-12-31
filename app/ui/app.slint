@@ -1476,7 +1476,10 @@ export component Tile inherits Window {
     property <int> mini-rows: rows * (total <= 4 ? 2 : 3);
     property <int> mini-cap: mini-cols * mini-rows;
     property <bool> mini-over: total > mini-cap;
-    property <length> mini-cell: min(glass-w / mini-cols, glass-h / mini-rows);
+    // padding inside the glass (phone-folder style): mini icons must stay clear of
+    // the rounded corners, not fill the glass edge to edge and spill past them
+    property <length> mini-pad: max(4px, min(glass-w, glass-h) * 0.09);
+    property <length> mini-cell: min((glass-w - 2 * mini-pad) / mini-cols, (glass-h - 2 * mini-pad) / mini-rows);
     property <length> mini-cell-w: mini-cell;
     property <length> mini-cell-h: mini-cell;
     property <length> mini-x: glass-x + (glass-w - mini-cols * mini-cell) / 2;
@@ -1514,11 +1517,11 @@ export component Tile inherits Window {
         // mini preview icons (not clickable: the whole tile is one TouchArea)
         for ic[i] in icons: Image {
             visible: mini && (mini-over ? i < mini-cap - 1 : i < mini-cap);
-            x: mini-x + mod(i, mini-cols) * mini-cell-w + 1px;
-            y: mini-y + floor(i / mini-cols) * mini-cell-h + 1px;
+            x: mini-x + mod(i, mini-cols) * mini-cell-w + 2px;
+            y: mini-y + floor(i / mini-cols) * mini-cell-h + 2px;
             source: ic;
-            width: mini-cell-w - 2px;
-            height: mini-cell-h - 2px;
+            width: mini-cell-w - 4px;
+            height: mini-cell-h - 4px;
             image-fit: contain;
         }
         if mini && mini-over: Text {
