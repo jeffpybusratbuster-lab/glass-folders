@@ -1370,9 +1370,9 @@ fn diag_tile(dir: &Path, t: &Tile) {
     let named = g().set.borrow().tnames;
     let (gw, gh) = (r.right - r.left - 2 * inset, r.bottom - r.top - if named { strip } else { 0 });
     desk::diag(&format!(
-        "tile {} window=({},{},{},{}) glass=({gx},{gy},{gw},{gh}) lattice_dx={dx} lattice_dy={dy} label_font={} label_line={} label_text_h={text_h} label_strip={strip} label_fits={}",
+        "tile {} window=({},{},{},{}) glass=({gx},{gy},{gw},{gh}) lattice_dx={dx} lattice_dy={dy} visual_offset_y={} label_font={} label_line={} label_text_h={text_h} label_strip={strip} label_fits={}",
         dir.display(), r.left, r.top, r.right - r.left, r.bottom - r.top,
-        m.font, m.line, text_h >= 2 * m.line
+        desk::last_icon_visual_offset().1, m.font, m.line, text_h >= 2 * m.line
     ));
 }
 

@@ -417,10 +417,11 @@ pub fn refresh_desk() -> bool {
             DESK_GRID.with(|c| c.set(Some(g)));
             let (sp, origin) = g;
             let icon = desk_metrics_peek().map(|m| m.icon).unwrap_or(0);
+            let (vdx, vdy) = crate::desk::last_icon_visual_offset();
             crate::desk::diag(&format!(
-                "grid spacing=({},{}) icon_origin=({},{}) cell_origin=({},{})",
-                sp.x, sp.y, origin.x, origin.y,
-                origin.x - (sp.x - icon) / 2, origin.y
+                "grid spacing=({},{}) item_origin=({},{}) icon_origin=({},{}) visual_offset=({vdx},{vdy}) cell_origin=({},{})",
+                sp.x, sp.y, origin.x, origin.y - vdy, origin.x, origin.y,
+                origin.x - (sp.x - icon) / 2, origin.y - vdy
             ));
             changed = true;
         }
@@ -476,7 +477,10 @@ pub fn icon_cell_rect(p: POINT, s: f32) -> RECT {
     match desk_grid() {
         Some((sp, _)) => {
             let inset = (sp.x - desk_metrics().icon.min(sp.x)) / 2;
-            RECT { left: p.x - inset, top: p.y, right: p.x - inset + sp.x, bottom: p.y + sp.y }
+            // p is the item position; the drawn picture (and a tile window standing
+            // in for it) starts visual_offset px lower
+            let top = p.y + crate::desk::last_icon_visual_offset().1;
+            RECT { left: p.x - inset, top, right: p.x - inset + sp.x, bottom: top + sp.y }
         }
         None => {
             let (w, h) = snap_size(0, 0, s);

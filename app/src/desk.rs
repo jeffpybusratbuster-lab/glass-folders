@@ -13,7 +13,10 @@ use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use windows::core::{w, Interface, HSTRING, PWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
+use windows::Win32::System::Memory::{VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE};
 use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_FLAGS_AND_ATTRIBUTES};
 use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IServiceProvider, CLSCTX_ALL};
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
@@ -209,10 +212,130 @@ pub fn icon_positions() -> Option<HashMap<PathBuf, POINT>> {
     listed.then_some(out)
 }
 
+thread_local! {
+    /// Last measured (spacing, dpi, offset) of the drawn icon graphic inside its
+    /// desktop item; see icon_visual_offset. Cached: measuring allocates in Explorer.
+    static VISUAL_OFFSET: RefCell<Option<(POINT, u32, (i32, i32))>> = const { RefCell::new(None) };
+}
+
+/// Most common (dx, dy) pair; ties go to the pair closest to (0, 0).
+fn modal_pair(pairs: &[(i32, i32)]) -> Option<(i32, i32)> {
+    let mut best: Option<((i32, i32), usize)> = None;
+    for &p in pairs {
+        let n = pairs.iter().filter(|&&q| q == p).count();
+        let better = match best {
+            None => true,
+            Some((bp, bn)) => n > bn || (n == bn && p.0.abs() + p.1.abs() < bp.0.abs() + bp.1.abs()),
+        };
+        if better {
+            best = Some((p, n));
+        }
+    }
+    best.map(|(p, _)| p)
+}
+
+/// How far the *drawn* icon graphic sits from the item position Explorer reports
+/// (GetItemPosition / LVM_GETITEMPOSITION), measured on the live desktop list view:
+/// LVM_GETITEMRECT with LVIR_ICON gives the graphic's own rect, and its top is a few
+/// px BELOW the item position (the item box starts above the picture). Snapping a
+/// tile's glass to the item position therefore leaves it visibly higher than the
+/// neighbouring app icons even when the lattice arithmetic is exact. The rect lives
+/// in Explorer's process, so it is read through a small remote allocation (the
+/// standard way to query the desktop list view). Modal value over the first items,
+/// cached per spacing+DPI. None = could not measure (Explorer busy/starting).
+fn measure_icon_visual_offset() -> Option<(i32, i32)> {
+    const LVM_GETITEMCOUNT: u32 = 0x1000 + 4;
+    const LVM_GETITEMRECT: u32 = 0x1000 + 14;
+    const LVM_GETITEMPOSITION: u32 = 0x1000 + 16;
+    const LVIR_ICON: i32 = 1;
+    let lv = icon_view()?;
+    unsafe {
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(lv, Some(&mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let proc = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE, false, pid).ok()?;
+        let remote = VirtualAllocEx(proc, None, 64, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        let mut pairs: Vec<(i32, i32)> = Vec::new();
+        if !remote.is_null() {
+            let mut r = 0usize;
+            let ok = SendMessageTimeoutW(lv, LVM_GETITEMCOUNT, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 500, Some(&mut r));
+            let count = if ok.0 != 0 { (r as i32).clamp(0, 256) } else { 0 };
+            for i in 0..count.min(64) {
+                // graphic rect (LVIR_ICON) at remote+16, item position at remote+0
+                let want = RECT { left: LVIR_ICON, top: 0, right: 0, bottom: 0 };
+                if WriteProcessMemory(proc, remote.add(16), &want as *const _ as *const _, std::mem::size_of::<RECT>(), None).is_err() {
+                    break;
+                }
+                let mut rr = 0usize;
+                let ok = SendMessageTimeoutW(lv, LVM_GETITEMRECT, WPARAM(i as usize), LPARAM(remote.add(16) as isize), SMTO_ABORTIFHUNG, 500, Some(&mut rr));
+                if ok.0 == 0 || rr == 0 {
+                    continue;
+                }
+                let mut rect = RECT::default();
+                if ReadProcessMemory(proc, remote.add(16), &mut rect as *mut _ as *mut _, std::mem::size_of::<RECT>(), None).is_err() {
+                    break;
+                }
+                let zero = POINT::default();
+                if WriteProcessMemory(proc, remote, &zero as *const _ as *const _, std::mem::size_of::<POINT>(), None).is_err() {
+                    break;
+                }
+                let mut pr = 0usize;
+                let ok = SendMessageTimeoutW(lv, LVM_GETITEMPOSITION, WPARAM(i as usize), LPARAM(remote as isize), SMTO_ABORTIFHUNG, 500, Some(&mut pr));
+                if ok.0 == 0 {
+                    continue;
+                }
+                let mut pos = POINT::default();
+                if ReadProcessMemory(proc, remote, &mut pos as *mut _ as *mut _, std::mem::size_of::<POINT>(), None).is_err() {
+                    break;
+                }
+                let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+                let (dx, dy) = (rect.left - pos.x, rect.top - pos.y);
+                if (8..=512).contains(&w) && (8..=512).contains(&h) && (-64..=64).contains(&dx) && (-16..=64).contains(&dy) {
+                    pairs.push((dx, dy));
+                }
+            }
+            let _ = VirtualFreeEx(proc, remote, 0, MEM_RELEASE);
+        }
+        let _ = CloseHandle(proc);
+        modal_pair(&pairs)
+    }
+}
+
+/// Drawn-icon offset from the reported item position (physical px), auto-measured
+/// from Explorer (see measure_icon_visual_offset); (0, 0) until a measurement lands.
+pub fn icon_visual_offset(spacing: POINT) -> (i32, i32) {
+    let dpi = desktop_dpi();
+    if let Some((sp, d, off)) = VISUAL_OFFSET.with(|c| *c.borrow()) {
+        if sp == spacing && d == dpi {
+            return off;
+        }
+    }
+    match measure_icon_visual_offset() {
+        Some(off) => {
+            let old = VISUAL_OFFSET.with(|c| c.borrow().map(|(_, _, o)| o));
+            if old != Some(off) {
+                diag(&format!("icon visual offset dx={} dy={} (LVIR_ICON vs item position, spacing=({},{}) dpi={dpi})", off.0, off.1, spacing.x, spacing.y));
+            }
+            VISUAL_OFFSET.with(|c| *c.borrow_mut() = Some((spacing, dpi, off)));
+            off
+        }
+        None => VISUAL_OFFSET.with(|c| c.borrow().map(|(_, _, o)| o)).unwrap_or((0, 0)),
+    }
+}
+
+/// Last measured drawn-icon offset, without measuring again (for diag lines).
+pub fn last_icon_visual_offset() -> (i32, i32) {
+    VISUAL_OFFSET.with(|c| c.borrow().map(|(_, _, o)| o)).unwrap_or((0, 0))
+}
+
 /// Desktop icon grid: (cell spacing, icon origin) in physical px, from Explorer itself
 /// (IFolderView::GetSpacing + the spots icons actually stand on). The origin is the
-/// residue of the icon *graphic's* top-left corner (GetItemPosition), NOT the cell
-/// corner: the cell starts half the spare width further left. None = no desktop view.
+/// residue of the icon item's top-left corner (GetItemPosition) lowered by the drawn
+/// graphic's measured offset inside the item, so it is where the neighbouring app
+/// icon's *picture* starts, NOT the cell corner: the cell starts half the spare
+/// width further left and at the item top. None = no desktop view.
 pub fn desktop_grid() -> Option<(POINT, POINT)> {
     let mut spacing = POINT::default();
     let mut spots: Vec<POINT> = Vec::new();
@@ -244,7 +367,10 @@ pub fn desktop_grid() -> Option<(POINT, POINT)> {
     };
     let xs: Vec<i32> = spots.iter().map(|p| p.x).collect();
     let ys: Vec<i32> = spots.iter().map(|p| p.y).collect();
-    Some((spacing, POINT { x: residue(&xs, spacing.x), y: residue(&ys, spacing.y) }))
+    // item x already is the graphic's left edge; item y is the item box top, a few
+    // px above the drawn picture -> lower the origin by the measured graphic offset
+    let (_dx, dy) = icon_visual_offset(spacing);
+    Some((spacing, POINT { x: residue(&xs, spacing.x), y: residue(&ys, spacing.y) + dy }))
 }
 
 /// Desktop icon metrics in physical px, all read from the system (no guessed ratios):
@@ -517,7 +643,15 @@ pub fn restore_folders(extra: &HashMap<PathBuf, POINT>) {
 
 #[cfg(test)]
 mod label_tests {
-    use super::label_strip;
+    use super::{label_strip, modal_pair};
+    // catches: one odd desktop item (renaming, half-off-screen) skewing the measured
+    // drawn-icon offset that lowers every tile
+    #[test]
+    fn visual_offset_is_modal() {
+        assert_eq!(modal_pair(&[(0, 5), (0, 5), (0, 5), (2, 9)]), Some((0, 5)));
+        assert_eq!(modal_pair(&[(0, 5), (0, 3)]), Some((0, 3))); // tie -> closest to zero
+        assert_eq!(modal_pair(&[]), None);
+    }
     // catches: label strip sized in logical px shrinking with tile zoom, clipping
     // the second line of a wrapped name ("New folder" -> "New folde...")
     #[test]
