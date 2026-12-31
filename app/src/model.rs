@@ -150,9 +150,21 @@ pub fn name_of(p: &Path) -> String {
     .unwrap_or_default()
 }
 
-/// Folders on Desktop = widgets.
+/// Folders on Desktop = widgets. A tile folder we hid (Hidden+System)
+/// must still be found on the next start — e.g. after a rename crash left
+/// it hidden under its new name — so a hidden folder carrying our config
+/// counts too. Other hidden folders stay ignored.
 pub fn list_folders(desktop: &Path) -> Vec<PathBuf> {
-    sorted_entries(desktop).into_iter().filter(|p| p.is_dir()).collect()
+    let mut v: Vec<PathBuf> = fs::read_dir(desktop)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_dir() && (!is_hidden(p) || p.join(CFG).exists()))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by_key(|p| name_of(p).to_lowercase());
+    v
 }
 
 pub fn scan(dir: &Path) -> Folder {
