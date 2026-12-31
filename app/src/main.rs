@@ -1349,6 +1349,17 @@ fn add_tile(
     }
     {
         let d = dir.clone();
+        t.on_rename(move || {
+            // click on the name label under the tile: rename right there
+            let d = d.clone();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                g().modal.set(true);
+                ask_rename_folder(d);
+            });
+        });
+    }
+    {
+        let d = dir.clone();
         t.on_menu(move || {
             let d = d.clone();
             // deferred: popup menu from inside the pointer handler
@@ -1411,7 +1422,7 @@ fn add_tile(
 /// Walks down the column, then the next column to the right; stays inside the work area.
 fn free_spot(start: (i32, i32), w: i32, h: i32, taken: &[RECT], s: f32) -> (i32, i32) {
     let wa = win::work_area();
-    let (cw, ch) = ((plat::CELL_W * s).round() as i32, (plat::CELL_H * s).round() as i32);
+    let (cw, ch) = plat::grid_pitch(s);
     let clamp = |x: i32, y: i32| plat::snap_pos(x.clamp(wa.left, (wa.right - w).max(wa.left)), y.clamp(wa.top, (wa.bottom - h).max(wa.top)), s);
     let (x0, y0) = clamp(start.0, start.1);
     let free = |x: i32, y: i32| !taken.iter().any(|r| x < r.right && r.left < x + w && y < r.bottom && r.top < y + h);

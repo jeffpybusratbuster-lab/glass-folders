@@ -1378,6 +1378,7 @@ export component Tile inherits Window {
     in property <bool> drop-hot; // a shortcut dragged out of a folder window is over this tile
     callback open(); // any click on the tile only opens the panel; icons launch from inside it
     callback menu(); // right click: Open / Rename folder
+    callback rename(); // click on the name label below the tile: rename in place
 
     // size comes from Rust, snapped to whole cells (plat.rs tile_size: w = cols*54+12, h = rows*54+36 named / +12 unnamed)
     // floor: while a resize is dragged the size is free -> only whole cells that fit are shown
@@ -1539,6 +1540,17 @@ export component Tile inherits Window {
             vertical-alignment: center;
             color: dark ? #ffffffc0 : #1b1b1bc0;
         }
+    }
+    // name label below the glass: click renames the folder right there. The alpha-1
+    // backing makes the whole label strip clickable on the layered Win10 tile
+    // (alpha 0 would click through to the desktop) while staying invisible.
+    if named: TouchArea {
+        x: 0px;
+        y: glass-h;
+        width: parent.width;
+        height: root.height - glass-h;
+        Rectangle { background: #00000001; }
+        clicked => { root.rename(); }
     }
     // resize grip hint (bottom-right, see plat::GRIP)
     if ta.has-hover: Rectangle {

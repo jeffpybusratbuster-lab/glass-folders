@@ -307,11 +307,64 @@ pub fn set_tile_named(on: bool) {
     TILE_NAMED.with(|v| v.set(on));
 }
 
-/// Snap a tile position (physical px) to the desktop grid: cell pitch, origin = work area corner.
+/// One axis onto a grid: nearest origin + n*pitch, shifted by `off` (centering in the cell).
+fn snap_axis(v: i32, origin: i32, pitch: i32, off: i32) -> i32 {
+    if pitch <= 0 {
+        return v;
+    }
+    origin + off + ((v - origin - off) as f32 / pitch as f32).round() as i32 * pitch
+}
+
+thread_local! {
+    /// Explorer's desktop icon grid (spacing, origin), read once: it only changes when the
+    /// user changes icon size/spacing, and the next start picks that up.
+    static DESK_GRID: Cell<Option<(POINT, POINT)>> = const { Cell::new(None) };
+}
+
+fn desk_grid() -> Option<(POINT, POINT)> {
+    if let Some(g) = DESK_GRID.with(|c| c.get()) {
+        return Some(g);
+    }
+    let g = crate::desk::desktop_grid()?;
+    DESK_GRID.with(|c| c.set(Some(g)));
+    Some(g)
+}
+
+/// Grid step (physical px) tiles move by when looking for a free spot.
+pub fn grid_pitch(s: f32) -> (i32, i32) {
+    match desk_grid() {
+        Some((sp, _)) => (sp.x, sp.y),
+        None => ((CELL_W * s).round() as i32, (CELL_H * s).round() as i32),
+    }
+}
+
+/// Snap a tile position (physical px) onto Explorer's desktop icon grid, centered in its
+/// cell like an app icon, so tiles stand in line with the other desktop icons. Falls back
+/// to the tile's own cell pitch from the work-area corner when Explorer has no view yet.
 pub fn snap_pos(x: i32, y: i32, s: f32) -> (i32, i32) {
+    if let Some((sp, origin)) = desk_grid() {
+        let (tw, th) = snap_size(0, 0, s); // 1x1 tile = one desktop icon
+        let off_x = ((sp.x - tw) / 2).max(0);
+        let off_y = ((sp.y - th) / 2).max(0);
+        return (snap_axis(x, origin.x, sp.x, off_x), snap_axis(y, origin.y, sp.y, off_y));
+    }
     let wa = crate::win::work_area();
     let snap = |v: i32, o: i32, pitch: f32| o + (((v - o) as f32 / (pitch * s)).round() * pitch * s).round() as i32;
     (snap(x, wa.left, CELL_W), snap(y, wa.top, CELL_H))
+}
+
+#[cfg(test)]
+mod snap_tests {
+    use super::snap_axis;
+    // catches: tile landing half a cell off the desktop icon grid (not in line with app icons)
+    #[test]
+    fn snap_axis_centers_in_desktop_cell() {
+        // spacing 112, origin residue 10, tile 99 wide -> offset 6; cells at 16, 128, 240
+        assert_eq!(snap_axis(20, 10, 112, 6), 16);
+        assert_eq!(snap_axis(120, 10, 112, 6), 128);
+        assert_eq!(snap_axis(240, 10, 112, 6), 240);
+        assert_eq!(snap_axis(-50, 10, 112, 6), -96);
+    }
 }
 const DRAG_START: i32 = 4; // px before press becomes drag (else it is a click)
 /// Interval for timers that step an animation: "every frame". The event loop runs one pass per screen

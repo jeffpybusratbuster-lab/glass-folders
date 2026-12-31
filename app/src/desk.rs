@@ -23,6 +23,9 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
 
 const HIDDEN: u32 = 0x2; // FILE_ATTRIBUTE_HIDDEN
+const SYSTEM: u32 = 0x4; // FILE_ATTRIBUTE_SYSTEM: Hidden+System = "super-hidden", Explorer keeps
+                          // it hidden even with "show hidden files" on (only "show protected
+                          // operating system files" reveals it)
 
 /// Whether a Win32 window class name belongs to the Windows desktop shell host.
 pub fn is_desktop_class(class: &str) -> bool {
@@ -160,6 +163,43 @@ pub fn icon_positions() -> Option<HashMap<PathBuf, POINT>> {
     listed.then_some(out)
 }
 
+/// Desktop icon grid: (cell spacing, grid origin) in physical px, from Explorer itself
+/// (IFolderView::GetSpacing + the spots icons actually stand on), so a tile can land
+/// exactly in line with the neighbouring app icons. None = no desktop view yet.
+pub fn desktop_grid() -> Option<(POINT, POINT)> {
+    let mut spacing = POINT::default();
+    let mut spots: Vec<POINT> = Vec::new();
+    let listed = each_item(|view, pidl, _path, o| {
+        if spacing.x == 0 {
+            let mut pt = POINT::default();
+            if unsafe { view.GetSpacing(&mut pt) }.is_ok() {
+                spacing = pt;
+            }
+        }
+        if let Ok(p) = unsafe { view.GetItemPosition(pidl) } {
+            spots.push(POINT { x: p.x + o.x, y: p.y + o.y });
+        }
+    });
+    if !listed || spacing.x <= 0 || spacing.y <= 0 {
+        return None;
+    }
+    // grid origin = the residue (mod spacing) most icons share, per axis
+    let residue = |vals: &[i32], pitch: i32| -> i32 {
+        let mut best = (0i32, 0usize);
+        for v in vals {
+            let r = v.rem_euclid(pitch);
+            let n = vals.iter().filter(|x| x.rem_euclid(pitch) == r).count();
+            if n > best.1 {
+                best = (r, n);
+            }
+        }
+        best.0
+    };
+    let xs: Vec<i32> = spots.iter().map(|p| p.x).collect();
+    let ys: Vec<i32> = spots.iter().map(|p| p.y).collect();
+    Some((spacing, POINT { x: residue(&xs, spacing.x), y: residue(&ys, spacing.y) }))
+}
+
 /// Move desktop icons to screen points. Returns how many were found and moved.
 fn place(to: &HashMap<PathBuf, POINT>) -> usize {
     let mut n = 0;
@@ -190,7 +230,7 @@ thread_local! {
 fn set_hidden(dir: &Path, on: bool) -> bool {
     let Ok(m) = std::fs::metadata(dir) else { return false };
     let a = m.file_attributes();
-    let n = if on { a | HIDDEN } else { a & !HIDDEN };
+    let n = if on { a | HIDDEN | SYSTEM } else { a & !(HIDDEN | SYSTEM) };
     if n == a {
         return false;
     }
