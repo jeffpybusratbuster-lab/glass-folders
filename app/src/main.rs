@@ -914,10 +914,10 @@ fn item_menu(o: Owner, path: PathBuf, root: PathBuf) {
                         p.invoke_launch(*id);
                     }
                 }
-                Owner::Tile(d, i) => {
-                    if let Some((_, t)) = g().tiles.borrow().iter().find(|(x, _)| x == d) {
-                        t.invoke_launch(*i);
-                    }
+                Owner::Tile(d, _) => {
+                    // tile icons no longer launch directly; menu "Open" still runs the file
+                    win::open(&path);
+                    model::bump_use(d, &path);
                 }
             }
             return;
