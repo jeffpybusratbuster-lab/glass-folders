@@ -1380,25 +1380,33 @@ export component Tile inherits Window {
     callback open(); // any click on the tile only opens the panel; icons launch from inside it
     callback menu(); // right click: Open / Rename folder
 
-    // size comes from Rust, snapped to whole cells (plat.rs tile_size: w = cols*48+12, h = rows*42+30 or rows*48+12)
+    // size comes from Rust, snapped to whole cells (plat.rs tile_size: w = cols*54+12, h = rows*54+36 named / +12 unnamed)
     // floor: while a resize is dragged the size is free -> only whole cells that fit are shown
-    property <length> cell-h: named ? 42px : 48px;
-    property <length> pad-top: named ? 8px : 12px;
-    property <int> cols: max(1, floor((root.width - 12px + 1px) / 48px));
-    property <int> rows: max(1, floor((root.height - (named ? 30px : 12px) + 1px) / cell-h));
-    property <length> grid-x: (root.width - cols * 48px + 12px) / 2;
+    property <length> cell-h: 54px;
+    property <length> pad-top: 9px;
+    property <int> cols: max(1, floor((root.width - 12px + 1px) / 54px));
+    property <int> rows: max(1, floor((root.height - (named ? 36px : 12px) + 1px) / cell-h));
+    property <length> grid-x: (root.width - cols * 54px + 12px) / 2;
     // name label sits BELOW the glass tile, like a desktop icon label
     property <length> glass-h: named ? root.height - 24px : root.height;
 
     // explicit x/y: Slint centers children without a position, which left white
     // bands above/below the glass when glass-h became shorter than the window
-    Image {
+    Rectangle {
         x: 0px;
         y: 0px;
-        source: backdrop;
         width: parent.width;
         height: glass-h;
-        image-fit: fill;
+        border-radius: 14px;
+        clip: true;
+        Image {
+            x: 0px;
+            y: 0px;
+            source: backdrop;
+            width: parent.width;
+            height: parent.height;
+            image-fit: fill;
+        }
     }
     // label strip: wallpaper copy so the label sits on the wallpaper, not on white
     if named: Image {
@@ -1415,7 +1423,7 @@ export component Tile inherits Window {
         y: 0px;
         width: parent.width;
         height: glass-h;
-        border-radius: 8px;
+        border-radius: 14px;
         background: (dark ? #202020 : #f3f3f3).with-alpha(glass == 0 ? 0.48 : glass == 1 ? 0.34 : glass == 2 ? 0.20 : glass == 3 ? 0.08 : 0.0);
     }
     Rectangle {
@@ -1425,7 +1433,7 @@ export component Tile inherits Window {
         height: glass-h;
         background: drop-hot ? (dark ? #ffffff2c : #ffffff70) : colored ? tint.with-alpha(ta.has-hover ? 0.22 : 0.12) : (ta.has-hover ? (dark ? #ffffff14 : #ffffff40) : transparent);
         animate background, border-color { duration: 150ms; }
-        border-radius: 8px;
+        border-radius: 14px;
         border-width: drop-hot ? 2px : 1px;
         border-color: drop-hot ? (dark ? #60cdff : #005fb8) : colored ? tint.with-alpha(0.7) : (dark ? #ffffff30 : #ffffff90);
     }
@@ -1462,9 +1470,11 @@ export component Tile inherits Window {
     property <int> mini-rows: rows * (total <= 4 ? 2 : 3);
     property <int> mini-cap: mini-cols * mini-rows;
     property <bool> mini-over: total > mini-cap;
-    property <length> mini-cell-w: cols * 48px / mini-cols;
-    property <length> mini-cell-h: cell-h / (total <= 4 ? 2 : 3);
-    property <length> mini-x: (root.width - cols * 48px) / 2;
+    property <length> mini-cell: min(cols * 54px / mini-cols, rows * cell-h / mini-rows);
+    property <length> mini-cell-w: mini-cell;
+    property <length> mini-cell-h: mini-cell;
+    property <length> mini-x: (root.width - mini-cols * mini-cell) / 2;
+    property <length> mini-y: (glass-h - mini-rows * mini-cell) / 2;
     ta := TouchArea {
         property <bool> right-down;
         pointer-event(e) => {
@@ -1482,7 +1492,7 @@ export component Tile inherits Window {
         }
         for ic[i] in icons: Rectangle {
             visible: !mini && (over ? i < cap - 1 : i < cap);
-            x: grid-x + mod(i, cols) * 48px - 4px;
+            x: grid-x + mod(i, cols) * 54px - 1px;
             y: pad-top + floor(i / cols) * cell-h - 3px;
             width: 44px;
             height: 42px;
@@ -1499,14 +1509,15 @@ export component Tile inherits Window {
         for ic[i] in icons: Image {
             visible: mini && (mini-over ? i < mini-cap - 1 : i < mini-cap);
             x: mini-x + mod(i, mini-cols) * mini-cell-w + 1px;
-            y: pad-top - 3px + floor(i / mini-cols) * mini-cell-h + 1px;
+            y: mini-y + floor(i / mini-cols) * mini-cell-h + 1px;
             source: ic;
             width: mini-cell-w - 2px;
             height: mini-cell-h - 2px;
+            image-fit: contain;
         }
         if mini && mini-over: Text {
             x: mini-x + mod(mini-cap - 1, mini-cols) * mini-cell-w;
-            y: pad-top - 3px + floor((mini-cap - 1) / mini-cols) * mini-cell-h;
+            y: mini-y + floor((mini-cap - 1) / mini-cols) * mini-cell-h;
             width: mini-cell-w;
             height: mini-cell-h;
             text: "+" + (total - mini-cap + 1);
@@ -1519,7 +1530,7 @@ export component Tile inherits Window {
         // "+N": part of the tile itself (no hover of its own): hover lights the whole tile, drag moves it.
         // Soft squircle behind it = reads as a cell, like the panel's "+N" slot.
         if over && !mini: Rectangle {
-            x: grid-x + mod(cap - 1, cols) * 48px + 2px;
+            x: grid-x + mod(cap - 1, cols) * 54px + 5px;
             y: pad-top + floor((cap - 1) / cols) * cell-h + 2px;
             width: 32px;
             height: 32px;
@@ -1527,7 +1538,7 @@ export component Tile inherits Window {
             background: dark ? #ffffff14 : #0000000d;
         }
         if over && !mini: Text {
-            x: grid-x + mod(cap - 1, cols) * 48px - 4px;
+            x: grid-x + mod(cap - 1, cols) * 54px - 1px;
             y: pad-top + floor((cap - 1) / cols) * cell-h - 3px;
             width: 44px;
             height: 42px;

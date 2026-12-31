@@ -263,13 +263,13 @@ struct Drag {
 /// Bottom-right square of a tile that resizes instead of moving (logical px).
 pub const GRIP: f32 = 16.0;
 // Tile grid (logical px): one icon cell. Tile size = cols x rows cells + padding; Tile in app.slint uses the same numbers.
-pub const CELL_W: f32 = 48.0;
-pub const CELL_H: f32 = 42.0;
+pub const CELL_W: f32 = 54.0;
+pub const CELL_H: f32 = 54.0; // square cells: 1x1 glass box matches a desktop app icon
 const PAD_W: f32 = 12.0; // tile width  = cols * CELL_W + PAD_W
-const PAD_H: f32 = 30.0; // tile height = rows * CELL_H + PAD_H (name strip)
+const PAD_H: f32 = 36.0; // tile height = rows * CELL_H + PAD_H (12 pad + 24 name label below glass)
 const MIN_CELLS: i32 = 1; // one cell = one desktop icon
 
-/// Tile row pitch + vertical padding: with name strip (42, 30), or without (48, 12 = square cells, even edges).
+/// Tile row pitch + vertical padding: with name label below glass (54, 36), or without (54, 12).
 fn tile_v() -> (f32, f32) {
     if TILE_NAMED.with(|v| v.get()) { (CELL_H, PAD_H) } else { (CELL_W, PAD_W) }
 }

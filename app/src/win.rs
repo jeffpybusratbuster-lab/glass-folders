@@ -440,7 +440,9 @@ pub fn wallpaper_plain(r: RECT) -> Option<Image> {
 }
 
 fn wallpaper_copy(r: RECT, dark: bool, glass: i32, blur: i32, plain: bool) -> Option<Image> {
-    const DOWN: f64 = 4.0; // work at 1/4 size: cheap, and blur hides it
+    // plain label strip must match the wallpaper pixel-for-pixel or it reads as a
+    // pasted rectangle; frosted glass can work at 1/4 size (blur hides it)
+    let down: f64 = if plain { 1.0 } else { 4.0 };
     let radius = if plain { 0 } else { [0usize, 1, 3, 5, 8][blur.clamp(0, 4) as usize] };
     let margin = (radius as i32 * 3).max(2); // extra pixels so blur near edges uses real neighbours
     unsafe {
@@ -458,8 +460,8 @@ fn wallpaper_copy(r: RECT, dark: bool, glass: i32, blur: i32, plain: bool) -> Op
         frame.GetSize(&mut iw, &mut ih).ok()?;
 
         // Wallpaper placement on screen (registry WallpaperStyle): 2 stretch, 6 fit, else fill.
-        let sw = GetSystemMetrics(SM_CXSCREEN) as f64 / DOWN;
-        let sh = GetSystemMetrics(SM_CYSCREEN) as f64 / DOWN;
+        let sw = GetSystemMetrics(SM_CXSCREEN) as f64 / down;
+        let sh = GetSystemMetrics(SM_CYSCREEN) as f64 / down;
         let (kx, ky) = (sw / iw as f64, sh / ih as f64);
         let (sx, sy) = match wallpaper_style().as_str() {
             "2" => (kx, ky),
@@ -478,10 +480,10 @@ fn wallpaper_copy(r: RECT, dark: bool, glass: i32, blur: i32, plain: bool) -> Op
             .ok()?;
 
         // tile rect in scaled-wallpaper coords
-        let tx0 = (r.left as f64 / DOWN + ox).floor() as i32;
-        let ty0 = (r.top as f64 / DOWN + oy).floor() as i32;
-        let tx1 = (r.right as f64 / DOWN + ox).ceil() as i32;
-        let ty1 = (r.bottom as f64 / DOWN + oy).ceil() as i32;
+        let tx0 = (r.left as f64 / down + ox).floor() as i32;
+        let ty0 = (r.top as f64 / down + oy).floor() as i32;
+        let tx1 = (r.right as f64 / down + ox).ceil() as i32;
+        let ty1 = (r.bottom as f64 / down + oy).ceil() as i32;
         let x0 = (tx0 - margin).clamp(0, tw as i32 - 1);
         let y0 = (ty0 - margin).clamp(0, th as i32 - 1);
         let x1 = (tx1 + margin).clamp(x0 + 1, tw as i32);
