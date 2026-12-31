@@ -345,7 +345,11 @@ pub fn snap_pos(x: i32, y: i32, s: f32) -> (i32, i32) {
     if let Some((sp, origin)) = desk_grid() {
         let (tw, th) = snap_size(0, 0, s); // 1x1 tile = one desktop icon
         let off_x = ((sp.x - tw) / 2).max(0);
-        let off_y = ((sp.y - th) / 2).max(0);
+        // align the glass top with the icon top, do not center tile+label in the tall
+        // desktop cell (spacing_y includes two label lines): centering sank the tile
+        // ~23px below the icon row on the user's 112x162 grid (diag.log 2026-12-31)
+        let _ = th;
+        let off_y = 0;
         return (snap_axis(x, origin.x, sp.x, off_x), snap_axis(y, origin.y, sp.y, off_y));
     }
     let wa = crate::win::work_area();
