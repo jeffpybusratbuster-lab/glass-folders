@@ -41,6 +41,10 @@ fn hide(homes: HashMap<PathBuf, POINT>) {
     }
     {
         let mut s = g().set.borrow_mut();
+        if s.super_hidden_restore.is_none() {
+            // "show protected OS files" would keep the super-hidden icons visible, faded
+            s.super_hidden_restore = desk::suppress_super_hidden();
+        }
         s.homes.extend(homes.iter().map(|(d, p)| (d.to_string_lossy().into_owned(), [p.x, p.y])));
         model::save_settings(&s);
     }

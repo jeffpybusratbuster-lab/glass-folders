@@ -76,22 +76,66 @@ fn icon_view() -> Option<HWND> {
     unsafe { FindWindowExW(Some(def), None, w!("SysListView32"), None).ok() }
 }
 
-/// User setting "Show desktop icons" (Explorer\Advanced\HideIcons = 1 means off).
-fn user_hides_icons() -> bool {
+const ADVANCED: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced");
+
+/// One DWORD under Explorer\Advanced. None = value absent / unreadable.
+fn advanced_dword(name: windows::core::PCWSTR) -> Option<u32> {
     let mut v: u32 = 0;
     let mut sz = 4u32;
-    unsafe {
-        let _ = windows::Win32::System::Registry::RegGetValueW(
+    let ok = unsafe {
+        windows::Win32::System::Registry::RegGetValueW(
             windows::Win32::System::Registry::HKEY_CURRENT_USER,
-            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"),
-            w!("HideIcons"),
+            ADVANCED,
+            name,
             windows::Win32::System::Registry::RRF_RT_REG_DWORD,
             None,
             Some(&mut v as *mut _ as _),
             Some(&mut sz),
-        );
+        )
+    };
+    ok.is_ok().then_some(v)
+}
+
+fn set_advanced_dword(name: windows::core::PCWSTR, v: Option<u32>) -> bool {
+    use windows::Win32::System::Registry::*;
+    unsafe {
+        let mut key = HKEY::default();
+        if RegOpenKeyExW(HKEY_CURRENT_USER, ADVANCED, Some(0), KEY_SET_VALUE, &mut key).is_err() {
+            return false;
+        }
+        let ok = match v {
+            Some(v) => RegSetValueExW(key, name, Some(0), REG_DWORD, Some(&v.to_ne_bytes())).is_ok(),
+            None => RegDeleteValueW(key, name).is_ok(),
+        };
+        let _ = RegCloseKey(key);
+        if ok {
+            // Explorer re-reads its Advanced settings and refreshes the desktop
+            SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+        }
+        ok
     }
-    v != 0
+}
+
+/// User setting "Show desktop icons" (Explorer\Advanced\HideIcons = 1 means off).
+fn user_hides_icons() -> bool {
+    advanced_dword(w!("HideIcons")).unwrap_or(0) != 0
+}
+
+/// "Show protected operating system files" on -> even Hidden+System folder icons show
+/// (faded) next to their tiles. Turn it off while the app hides folder icons.
+/// Returns the restore token to save (old value, -1 = was absent), None = already off.
+pub fn suppress_super_hidden() -> Option<i64> {
+    match advanced_dword(w!("ShowSuperHidden")) {
+        Some(0) => None,
+        old => set_advanced_dword(w!("ShowSuperHidden"), Some(0)).then(|| old.map_or(-1, i64::from)),
+    }
+}
+
+/// Put ShowSuperHidden back the way the user had it (token from suppress_super_hidden).
+pub fn restore_super_hidden(token: Option<i64>) {
+    if let Some(t) = token {
+        set_advanced_dword(w!("ShowSuperHidden"), (t >= 0).then_some(t as u32));
+    }
 }
 
 /// v0.4 hid the whole icon layer. Left hidden by a killed v0.4 run (user setting says "show") -> show it.

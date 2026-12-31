@@ -184,6 +184,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
         desk::restore_folders(&HashMap::new());
+        desk::restore_super_hidden(model::load_settings().super_hidden_restore);
         hook(i);
     }));
     let desktop = win::desktop_dir();
@@ -242,6 +243,15 @@ fn main() -> Result<(), slint::PlatformError> {
         g().set.borrow().homes.iter().map(|(k, [x, y])| (PathBuf::from(k), POINT { x: *x, y: *y })).collect()
     };
     desk::restore_folders(&killed);
+    // a killed run may have left "show protected OS files" turned off: put the user's
+    // value back first, hide::start turns it off again (and re-saves the token) if needed
+    {
+        let mut s = g().set.borrow_mut();
+        if s.super_hidden_restore.is_some() {
+            desk::restore_super_hidden(s.super_hidden_restore.take());
+            model::save_settings(&s);
+        }
+    }
 
     icons::on_ready(icons_ready);
     let native = make_tiles(&desktop, &killed)?;
@@ -1113,10 +1123,11 @@ fn rekey_folder(old: &Path, new: &Path) {
 fn give_back_icons() {
     desk::restore_folders(&HashMap::new());
     let mut s = g().set.borrow_mut();
+    desk::restore_super_hidden(s.super_hidden_restore.take());
     if !s.homes.is_empty() {
         s.homes.clear();
-        model::save_settings(&s);
     }
+    model::save_settings(&s);
 }
 
 fn quit_app() {
@@ -1297,10 +1308,13 @@ fn make_tiles(desktop: &Path, killed: &HashMap<PathBuf, POINT>) -> Result<HashMa
         let _ = std::fs::write(out, txt);
     }
     let folders: Vec<model::Folder> = model::list_folders(desktop).iter().map(|d| model::scan(d)).collect();
-    let mut taken: Vec<RECT> = folders
+    // cells of the desktop icons that stay visible (a tiled folder's own icon goes away):
+    // a tile must stand in line with them, not on top of one
+    let (sp_x, sp_y) = desk::desktop_grid().map(|(sp, _)| (sp.x, sp.y)).unwrap_or((112, 140));
+    let mut taken: Vec<RECT> = native
         .iter()
-        .filter_map(|f| f.cfg.tile)
-        .map(|[x, y, w, h]| RECT { left: x, top: y, right: x + w, bottom: y + h })
+        .filter(|(p, _)| !folders.iter().any(|f| model::same_path(&f.dir, p)))
+        .map(|(_, p)| RECT { left: p.x, top: p.y, right: p.x + sp_x, bottom: p.y + sp_y })
         .collect();
     let dev_row = std::env::var("GF_TILE_AT")
         .ok()
@@ -1378,8 +1392,27 @@ fn add_tile(
         (ax + i as i32 * (side_w + 16), ay, side_w, side_h)
     } else if let Some([sx, sy, sw, sh]) = f.cfg.tile {
         let (w, h) = plat::snap_size(sw, sh, s);
-        // grid off: stays exactly where the user left it
-        let (x, y) = if g().set.borrow().snap { plat::snap_pos(sx, sy, s) } else { (sx, sy) };
+        // grid off: stays exactly where the user left it. Grid on: snap in line with the
+        // desktop icons at start too, and if that cell is another icon's / tile's, move
+        // to the nearest free cell instead of covering it.
+        let (x, y) = if g().set.borrow().snap {
+            let (x, y) = plat::snap_pos(sx, sy, s);
+            // real cover, not a hair over the cell border (tile can be a bit taller than a cell)
+            let hit = taken.iter().any(|r| {
+                let iw = (x + w).min(r.right) - x.max(r.left);
+                let ih = (y + h).min(r.bottom) - y.max(r.top);
+                iw > w / 3 && ih > h / 3
+            });
+            let (x, y) = if hit { free_spot((x, y), w, h, taken, s) } else { (x, y) };
+            if (x, y) != (sx, sy) {
+                let mut cfg = f.cfg.clone();
+                cfg.tile = Some([x, y, w, h]);
+                let _ = model::save_cfg(&dir, &cfg);
+            }
+            (x, y)
+        } else {
+            (sx, sy)
+        };
         (x, y, w, h)
     } else {
         let start = match native.get(&dir) {
@@ -1425,7 +1458,13 @@ fn free_spot(start: (i32, i32), w: i32, h: i32, taken: &[RECT], s: f32) -> (i32,
     let (cw, ch) = plat::grid_pitch(s);
     let clamp = |x: i32, y: i32| plat::snap_pos(x.clamp(wa.left, (wa.right - w).max(wa.left)), y.clamp(wa.top, (wa.bottom - h).max(wa.top)), s);
     let (x0, y0) = clamp(start.0, start.1);
-    let free = |x: i32, y: i32| !taken.iter().any(|r| x < r.right && r.left < x + w && y < r.bottom && r.top < y + h);
+    let free = |x: i32, y: i32| {
+        !taken.iter().any(|r| {
+            let iw = (x + w).min(r.right) - x.max(r.left);
+            let ih = (y + h).min(r.bottom) - y.max(r.top);
+            iw > w / 3 && ih > h / 3
+        })
+    };
     let mut x = x0;
     for _ in 0..200 {
         let mut y = y0;
@@ -1797,6 +1836,14 @@ fn remove_tile(dir: &Path) {
 fn add_tiles(dirs: &[PathBuf]) {
     let native = if std::env::var("GF_SCRIPT").is_ok() { HashMap::new() } else { desk::icon_positions().unwrap_or_default() };
     let mut taken: Vec<RECT> = g().tiles.borrow().iter().filter_map(|(_, t)| plat::rect_of(t.window())).collect();
+    // visible desktop icon cells are taken too (the new folders' own icons go away)
+    let (sp_x, sp_y) = desk::desktop_grid().map(|(sp, _)| (sp.x, sp.y)).unwrap_or((112, 140));
+    taken.extend(
+        native
+            .iter()
+            .filter(|(p, _)| !dirs.iter().any(|d| model::same_path(d, p)))
+            .map(|(_, p)| RECT { left: p.x, top: p.y, right: p.x + sp_x, bottom: p.y + sp_y }),
+    );
     let ipx = main_panel().map(|(p, _)| px(48.0, icon_scale(p.window()))).unwrap_or(48);
     for d in dirs {
         let f = model::scan(d);

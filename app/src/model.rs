@@ -582,6 +582,11 @@ pub struct Settings {
     /// folder icons parked away by a running app: path -> home spot [x, y] (screen px).
     /// Non-empty at start = last run was killed -> put them back.
     pub homes: BTreeMap<String, [i32; 2]>,
+    /// Explorer "show protected operating system files" (ShowSuperHidden) turned off by a
+    /// running app so super-hidden folder icons stay invisible: value to put back on exit
+    /// (-1 = the registry value was absent). None = nothing to restore.
+    #[serde(default)]
+    pub super_hidden_restore: Option<i64>,
     /// icon size: 0 small, 1 medium, 2 large = zoom of panels and tiles (ZOOM)
     pub isize: i32,
     /// UI language: 0 Russian, 1 English. Default: Windows UI language (Russian -> 0, else 1).
@@ -610,7 +615,7 @@ impl Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { labels: true, names: true, dots: true, glass: 2, blur: 2, autostart_init: false, gravity: 1, snap: true, ptitle: true, tnames: true, homes: BTreeMap::new(), isize: 1, lang: sys_lang(), note_toolbar: true }
+        Settings { labels: true, names: true, dots: true, glass: 2, blur: 2, autostart_init: false, gravity: 1, snap: true, ptitle: true, tnames: true, homes: BTreeMap::new(), super_hidden_restore: None, isize: 1, lang: sys_lang(), note_toolbar: true }
     }
 }
 

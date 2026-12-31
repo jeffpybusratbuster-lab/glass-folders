@@ -93,12 +93,13 @@ fn watch(pid: u32) {
     }
     // app gone. Clean exit -> homes empty. A newer instance running -> it restored them itself.
     let mut s = model::load_settings();
-    if s.homes.is_empty() || app_running() {
+    if (s.homes.is_empty() && s.super_hidden_restore.is_none()) || app_running() {
         return;
     }
     win::com_init();
     let homes: HashMap<PathBuf, POINT> = s.homes.iter().map(|(k, [x, y])| (PathBuf::from(k), POINT { x: *x, y: *y })).collect();
     desk::restore_folders(&homes);
+    desk::restore_super_hidden(s.super_hidden_restore.take());
     if !app_running() {
         s.homes.clear();
         model::save_settings(&s);
