@@ -1397,12 +1397,10 @@ fn add_tile(
         // to the nearest free cell instead of covering it.
         let (x, y) = if g().set.borrow().snap {
             let (x, y) = plat::snap_pos(sx, sy, s);
-            // real cover, not a hair over the cell border (tile can be a bit taller than a cell)
-            let hit = taken.iter().any(|r| {
-                let iw = (x + w).min(r.right) - x.max(r.left);
-                let ih = (y + h).min(r.bottom) - y.max(r.top);
-                iw > w / 3 && ih > h / 3
-            });
+            // any overlap with a visible icon's bounding rect (icon + label) counts:
+            // covering just the label text is already the bug the user sees
+            let hit = taken.iter().any(|r| x < r.right && x + w > r.left && y < r.bottom && y + h > r.top);
+            desk::diag(&format!("tile {} saved=({sx},{sy},{sw},{sh}) scale={s} snapped=({x},{y},{w},{h}) hit={hit} taken={:?}", dir.display(), taken.iter().map(|r| (r.left, r.top, r.right, r.bottom)).collect::<Vec<_>>()));
             let (x, y) = if hit { free_spot((x, y), w, h, taken, s) } else { (x, y) };
             if (x, y) != (sx, sy) {
                 let mut cfg = f.cfg.clone();
@@ -1459,11 +1457,7 @@ fn free_spot(start: (i32, i32), w: i32, h: i32, taken: &[RECT], s: f32) -> (i32,
     let clamp = |x: i32, y: i32| plat::snap_pos(x.clamp(wa.left, (wa.right - w).max(wa.left)), y.clamp(wa.top, (wa.bottom - h).max(wa.top)), s);
     let (x0, y0) = clamp(start.0, start.1);
     let free = |x: i32, y: i32| {
-        !taken.iter().any(|r| {
-            let iw = (x + w).min(r.right) - x.max(r.left);
-            let ih = (y + h).min(r.bottom) - y.max(r.top);
-            iw > w / 3 && ih > h / 3
-        })
+        !taken.iter().any(|r| x < r.right && x + w > r.left && y < r.bottom && y + h > r.top)
     };
     let mut x = x0;
     for _ in 0..200 {

@@ -239,6 +239,7 @@ pub fn desktop_grid() -> Option<(POINT, POINT)> {
         }
         best.0
     };
+    diag(&format!("grid spacing=({},{}) spots={:?}", spacing.x, spacing.y, spots.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>()));
     let xs: Vec<i32> = spots.iter().map(|p| p.x).collect();
     let ys: Vec<i32> = spots.iter().map(|p| p.y).collect();
     Some((spacing, POINT { x: residue(&xs, spacing.x), y: residue(&ys, spacing.y) }))
@@ -270,22 +271,68 @@ thread_local! {
     static HOME: RefCell<HashMap<PathBuf, POINT>> = RefCell::new(HashMap::new());
 }
 
+/// Diagnostic line to %APPDATA%\glass-folders\diag.log (grid/DPI/hide evidence from the
+/// real desktop; the tile layer itself cannot be screenshot from outside).
+pub fn diag(msg: &str) {
+    if let Some(app) = std::env::var_os("APPDATA") {
+        let dir = PathBuf::from(app).join("glass-folders");
+        let _ = std::fs::create_dir_all(&dir);
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("diag.log")) {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
+/// Known-folder Desktop + Public Desktop paths (OneDrive redirect check for diag).
+fn known_desktops() -> String {
+    let mut out = Vec::new();
+    for (name, id) in [("Desktop", &FOLDERID_Desktop), ("PublicDesktop", &FOLDERID_PublicDesktop)] {
+        let p = unsafe { SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) }
+            .map(|s| unsafe { s.to_string().unwrap_or_default() })
+            .unwrap_or_else(|_| "?".into());
+        out.push(format!("{name}={p}"));
+    }
+    out.join(" ")
+}
+
+/// Tell Explorer an item changed AND its parent dir changed, flushed: SHCNE_ATTRIBUTES
+/// alone often leaves the already-rendered desktop SysListView32 item in place (faded
+/// duplicate next to the tile); UPDATEDIR forces the desktop view to re-enumerate.
+fn notify_item(dir: &Path) {
+    let path = HSTRING::from(dir.as_os_str());
+    unsafe {
+        SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW | SHCNF_FLUSH, Some(path.as_ptr() as _), None);
+        SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, Some(path.as_ptr() as _), None);
+        if let Some(parent) = dir.parent() {
+            let pp = HSTRING::from(parent.as_os_str());
+            SHChangeNotify(SHCNE_UPDATEDIR, SHCNF_PATHW | SHCNF_FLUSH, Some(pp.as_ptr() as _), None);
+        }
+    }
+}
+
 /// Set / clear the hidden attribute; tell Explorer at once. Returns true if it changed.
+/// Notifies even when the attribute is already right: a previous run may have set it
+/// while this Explorer session still renders the stale desktop item.
 fn set_hidden(dir: &Path, on: bool) -> bool {
     let Ok(m) = std::fs::metadata(dir) else { return false };
     let a = m.file_attributes();
     let n = if on { a | HIDDEN | SYSTEM } else { a & !(HIDDEN | SYSTEM) };
-    if n == a {
-        return false;
-    }
-    let path = HSTRING::from(dir.as_os_str());
-    unsafe {
-        if SetFileAttributesW(&path, FILE_FLAGS_AND_ATTRIBUTES(n)).is_err() {
-            return false;
+    let mut changed = false;
+    if n != a {
+        let path = HSTRING::from(dir.as_os_str());
+        unsafe {
+            if SetFileAttributesW(&path, FILE_FLAGS_AND_ATTRIBUTES(n)).is_err() {
+                diag(&format!("set_hidden {} on={on} attrs {a:#x}->{n:#x} FAILED {}", dir.display(), known_desktops()));
+                return false;
+            }
         }
-        SHChangeNotify(SHCNE_ATTRIBUTES, SHCNF_PATHW, Some(path.as_ptr() as _), None);
+        changed = true;
     }
-    true
+    notify_item(dir);
+    let after = std::fs::metadata(dir).map(|m| m.file_attributes()).unwrap_or(0);
+    diag(&format!("set_hidden {} on={on} attrs {a:#x}->{after:#x} changed={changed} {}", dir.display(), known_desktops()));
+    changed
 }
 
 /// Folder icon off the desktop (it has a tile now). `home` = where its icon stood, kept for restore.
