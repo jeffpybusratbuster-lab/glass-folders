@@ -1,4 +1,4 @@
-﻿// Кратко: свой «мост» между Slint и окнами Windows. Slint рисует картинку в память,
+// Кратко: свой «мост» между Slint и окнами Windows. Slint рисует картинку в память,
 // мы сами показываем её в окне с прозрачностью (чтобы было видно стекло) и передаём мышь/клавиши.
 //
 // Why: Slint winit+software path presents via softbuffer -> no per-pixel alpha -> glass hidden.
@@ -267,14 +267,14 @@ pub const CELL_W: f32 = 48.0;
 pub const CELL_H: f32 = 42.0;
 const PAD_W: f32 = 12.0; // tile width  = cols * CELL_W + PAD_W
 const PAD_H: f32 = 30.0; // tile height = rows * CELL_H + PAD_H (name strip)
-const MIN_CELLS: i32 = 2;
+const MIN_CELLS: i32 = 1; // one cell = one desktop icon
 
 /// Tile row pitch + vertical padding: with name strip (42, 30), or without (48, 12 = square cells, even edges).
 fn tile_v() -> (f32, f32) {
     if TILE_NAMED.with(|v| v.get()) { (CELL_H, PAD_H) } else { (CELL_W, PAD_W) }
 }
 
-/// Tile size in cells (cols, rows) for a size in physical px, min 2x2.
+/// Tile size in cells (cols, rows) for a size in physical px, min 1x1.
 pub fn tile_cells(w: i32, h: i32, s: f32) -> (i32, i32) {
     let (ch, ph) = tile_v();
     let cols = (((w as f32 / s - PAD_W) / CELL_W).round() as i32).max(MIN_CELLS);
@@ -288,7 +288,7 @@ pub fn tile_size(cols: i32, rows: i32, s: f32) -> (i32, i32) {
     (((cols as f32 * CELL_W + PAD_W) * s).round() as i32, ((rows as f32 * ch + ph) * s).round() as i32)
 }
 
-/// Snap a tile size (physical px) to whole cells, min 2x2.
+/// Snap a tile size (physical px) to whole cells, min 1x1.
 pub fn snap_size(w: i32, h: i32, s: f32) -> (i32, i32) {
     let (c, r) = tile_cells(w, h, s);
     tile_size(c, r, s)

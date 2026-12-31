@@ -363,7 +363,11 @@ export component Panel inherits Window {
     in property <bool> labels: true;
     in property <bool> names: true;
     in property <bool> dots: true;
-    in property <int> glass: 1; // 0 dense .. 2 clear
+    in property <int> glass: 2; // 0 dense .. 4 clear
+    in property <int> blur: 2; // 0 weak .. 4 strong (Windows 10 backdrop)
+    in property <image> backdrop; // Windows 10: frosted wallpaper copy under the panel
+    in-out property <string> query; // in-folder search text
+    callback search(string);
     in property <int> gravity: 1; // 0 none, 1 top-left, 2 top-right
     in property <bool> snap: true;
     in property <bool> ptitle: true; // folder name + dot in the header
@@ -439,13 +443,13 @@ export component Panel inherits Window {
     property <length> pick-x;
     property <length> pick-y;
     // matte layer strength over system acrylic, by glass level
-    property <float> matte: glass == 0 ? 0.40 : glass == 1 ? 0.16 : 0.0;
+    property <float> matte: glass == 0 ? 0.48 : glass == 1 ? 0.34 : glass == 2 ? 0.20 : glass == 3 ? 0.08 : 0.0;
     property <color> fg: dark ? #ffffff : #1b1b1b;
     property <color> accent: dark ? #60cdff : #005fb8;
     // settings page needs room: panel grows while it is shown
     // folder page: hugs its groups, keeping 168px header min-w while chrome is open (0px when collapsed)
     out property <length> min-w: page == 1 ? 372px : (chrome-vis ? 168px : 0px);
-    out property <length> settings-h: 930px;
+    out property <length> settings-h: 1022px;
 
     in property <bool> grow-anim; // window size glides (groups make room, unfold, settings); off while opening
     width: max(grid-w + 2 * pad, min-w);
@@ -490,7 +494,10 @@ export component Panel inherits Window {
     fs := FocusScope {
         key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (add-open) {
+                if (query != "") {
+                    query = "";
+                    root.search("");
+                } else if (add-open) {
                     add-open = false;
                 } else if (page == 1) {
                     page = 0;
@@ -506,6 +513,12 @@ export component Panel inherits Window {
         }
     }
 
+    Image {
+        source: backdrop;
+        width: parent.width;
+        height: parent.height;
+        image-fit: fill;
+    }
     Rectangle {
         background: (dark ? #202020 : #f3f3f3).with-alpha(matte);
         border-radius: 8px;
@@ -571,7 +584,7 @@ export component Panel inherits Window {
             x: page == 0 ? 56px : 50px;
             y: page == 0 ? 12px : 0px; // settings title: centered with back arrow / gear (36px buttons)
             height: page == 0 ? 24px : 36px;
-            width: parent.width - self.x - 142px;
+            width: parent.width - self.x - (page == 0 && parent.width > 430px ? 292px : 142px);
             opacity: self.width > 36px ? 1 : 0; // narrow window: dot only, no "..." stub
             text: page == 0 ? folder-name : (root.en ? "Settings" : "Настройки");
             font-size: page == 0 ? 16px : 14px;
@@ -579,6 +592,48 @@ export component Panel inherits Window {
             overflow: elide;
             vertical-alignment: center;
             color: fg;
+        }
+        // in-folder search: type a name, shortcuts filter live; Esc clears
+        Rectangle {
+            visible: chrome-vis && page == 0 && parent.width > 430px;
+            x: parent.width - 282px;
+            y: 8px;
+            width: 136px;
+            height: 28px;
+            border-radius: 14px;
+            background: dark ? #ffffff14 : #0000000d;
+            border-width: 1px;
+            border-color: search-input.has-focus ? accent : (dark ? #ffffff24 : #0000001c);
+            Text {
+                visible: root.query == "";
+                x: 12px;
+                height: parent.height;
+                vertical-alignment: center;
+                text: root.en ? "Search" : "Поиск";
+                font-size: 12px;
+                color: dark ? #ffffff80 : #1b1b1b80;
+            }
+            search-input := TextInput {
+                x: 12px;
+                width: parent.width - 24px;
+                height: parent.height;
+                single-line: true;
+                font-size: 12px;
+                vertical-alignment: center;
+                color: fg;
+                selection-background-color: #0078d480;
+                text <=> root.query;
+                edited => { root.search(self.text); }
+                key-pressed(e) => {
+                    if (e.text == Key.Escape) {
+                        root.query = "";
+                        root.search("");
+                        fs.focus();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
         }
         if chrome-vis: CapButton {
             x: parent.width - 138px;
@@ -1104,24 +1159,47 @@ export component Panel inherits Window {
                 Seg {
                     x: 12px;
                     y: 12px;
-                    seg-w: (parent.width - 28px) / 3;
-                    items: root.en ? ["Dense", "Medium", "Clear"] : ["Плотное", "Среднее", "Прозрачное"];
+                    seg-w: (parent.width - 28px) / 5;
+                    items: root.en ? ["Dense", "", "Medium", "", "Clear"] : ["Плотное", "", "Среднее", "", "Прозрачное"];
                     sel: root.glass;
                     dark: root.dark;
                     pick(i) => { root.set-opt("glass", i); }
                 }
             }
 
-            // icon size = zoom of folder windows and desktop tiles (model::ZOOM)
             SectionTitle {
                 x: pad + 2px;
                 y: top + 564px;
-                text: (root.en ? "Icon size" : "Размер иконок");
+                text: (root.en ? "Blur" : "Размытие");
                 dark: root.dark;
             }
             Card {
                 x: pad;
                 y: top + 588px;
+                width: cw;
+                height: 52px;
+                dark: root.dark;
+                Seg {
+                    x: 12px;
+                    y: 12px;
+                    seg-w: (parent.width - 28px) / 5;
+                    items: root.en ? ["Weak", "", "Medium", "", "Strong"] : ["Слабое", "", "Среднее", "", "Сильное"];
+                    sel: root.blur;
+                    dark: root.dark;
+                    pick(i) => { root.set-opt("blur", i); }
+                }
+            }
+
+            // icon size = zoom of folder windows and desktop tiles (model::ZOOM)
+            SectionTitle {
+                x: pad + 2px;
+                y: top + 656px;
+                text: (root.en ? "Icon size" : "Размер иконок");
+                dark: root.dark;
+            }
+            Card {
+                x: pad;
+                y: top + 680px;
                 width: cw;
                 height: 52px;
                 dark: root.dark;
@@ -1139,13 +1217,13 @@ export component Panel inherits Window {
             // UI language (labels stay bilingual-neutral: each in its own language)
             SectionTitle {
                 x: pad + 2px;
-                y: top + 656px;
+                y: top + 748px;
                 text: (root.en ? "Language" : "Язык");
                 dark: root.dark;
             }
             Card {
                 x: pad;
-                y: top + 680px;
+                y: top + 772px;
                 width: cw;
                 height: 52px;
                 dark: root.dark;
@@ -1162,13 +1240,13 @@ export component Panel inherits Window {
 
             SectionTitle {
                 x: pad + 2px;
-                y: top + 748px;
+                y: top + 840px;
                 text: (root.en ? "Notes" : "Заметки");
                 dark: root.dark;
             }
             Card {
                 x: pad;
-                y: top + 772px;
+                y: top + 864px;
                 width: cw;
                 height: 44px;
                 dark: root.dark;
@@ -1186,7 +1264,7 @@ export component Panel inherits Window {
             // quit: quiet text button, red only on hover
             qb := Rectangle {
                 x: pad;
-                y: top + 832px;
+                y: top + 924px;
                 width: 180px;
                 height: 34px;
                 border-radius: 6px;
@@ -1285,20 +1363,17 @@ export component Tile inherits Window {
     in property <int> total; // all items in the folder (icons holds at most 24)
     in property <bool> dark; // set from Rust (Windows app theme)
     in property <image> backdrop; // fallback only (GF_FAKE_GLASS): frosted wallpaper copy
-    in property <int> glass: 1; // 0 dense .. 2 clear, same as Panel
+    in property <int> glass: 2; // 0 dense .. 4 clear, same as Panel
     in property <bool> named: true; // name strip under icons; off = square cells, even edges
     in property <bool> drop-hot; // a shortcut dragged out of a folder window is over this tile
-    callback open();
-    callback launch(int); // icon index -> run that file
-    callback item-menu(int); // right click on an icon: shortcut menu
-    callback hover(int, length, length, length, length); // icon index (-1 = none) + its rect: name hint
+    callback open(); // any click on the tile only opens the panel; icons launch from inside it
 
     // size comes from Rust, snapped to whole cells (plat.rs tile_size: w = cols*48+12, h = rows*42+30 or rows*48+12)
     // floor: while a resize is dragged the size is free -> only whole cells that fit are shown
     property <length> cell-h: named ? 42px : 48px;
     property <length> pad-top: named ? 8px : 12px;
-    property <int> cols: max(2, floor((root.width - 12px + 1px) / 48px));
-    property <int> rows: max(2, floor((root.height - (named ? 30px : 12px) + 1px) / cell-h));
+    property <int> cols: max(1, floor((root.width - 12px + 1px) / 48px));
+    property <int> rows: max(1, floor((root.height - (named ? 30px : 12px) + 1px) / cell-h));
     property <length> grid-x: (root.width - cols * 48px + 12px) / 2;
 
     Image {
@@ -1310,7 +1385,7 @@ export component Tile inherits Window {
     // matte layer over system acrylic (as Panel)
     Rectangle {
         border-radius: 8px;
-        background: (dark ? #202020 : #f3f3f3).with-alpha(glass == 0 ? 0.40 : glass == 1 ? 0.16 : 0.0);
+        background: (dark ? #202020 : #f3f3f3).with-alpha(glass == 0 ? 0.48 : glass == 1 ? 0.34 : glass == 2 ? 0.20 : glass == 3 ? 0.08 : 0.0);
     }
     Rectangle {
         background: drop-hot ? (dark ? #ffffff2c : #ffffff70) : colored ? tint.with-alpha(ta.has-hover ? 0.22 : 0.12) : (ta.has-hover ? (dark ? #ffffff14 : #ffffff40) : transparent);
@@ -1343,8 +1418,6 @@ export component Tile inherits Window {
             width: 44px;
             height: 42px;
             border-radius: 6px;
-            background: it.pressed ? (dark ? #ffffff30 : #00000020) : it.has-hover ? (dark ? #ffffff1c : #ffffff70) : transparent;
-            animate background { duration: 100ms; }
             Image {
                 x: 4px;
                 y: 3px;
@@ -1352,17 +1425,6 @@ export component Tile inherits Window {
                 width: 36px;
                 height: 36px;
             }
-            it := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.launch(i); }
-                pointer-event(e) => {
-                    if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
-                        root.item-menu(i);
-                    }
-                }
-            }
-            property <bool> hovered: it.has-hover && !it.pressed;
-            changed hovered => { root.hover(hovered ? i : -1, self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
         }
         // "+N": part of the tile itself (no hover of its own): hover lights the whole tile, drag moves it.
         // Soft squircle behind it = reads as a cell, like the panel's "+N" slot.

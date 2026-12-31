@@ -178,6 +178,7 @@ pub(crate) fn pin_open(panel: &Panel, app: &Shared, dir: &Path, x: i32, y: i32) 
     let x = x.clamp(wa.left, (wa.right - w).max(wa.left));
     let y = y.clamp(wa.top, (wa.bottom - h).max(wa.top));
     panel.window().set_position(PhysicalPosition::new(x, y));
+    crate::panel_backdrop(panel, Some(RECT { left: x, top: y, right: x + w, bottom: y + h }));
     plat::set_pinned(panel.window(), true);
     let _ = panel.show();
     panel.set_grow_anim(true);

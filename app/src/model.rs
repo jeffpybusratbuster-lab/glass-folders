@@ -1,4 +1,4 @@
-﻿// Кратко: чтение папки со стола (группы = подпапки), настройки в .glassfolder.json, раскладка групп по сетке.
+// Кратко: чтение папки со стола (группы = подпапки), настройки в .glassfolder.json, раскладка групп по сетке.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -563,8 +563,14 @@ pub struct Settings {
     pub names: bool,
     /// group color dots (panel). Off with names off: plain plates.
     pub dots: bool,
-    /// 0 dense .. 2 clear
+    /// 0 dense .. 4 clear (v1.1: 0..2, migrated x2 on load)
     pub glass: i32,
+    /// fake-glass blur strength 0 weak .. 4 strong (Windows 10 wallpaper backdrop)
+    #[serde(default = "default_blur")]
+    pub blur: i32,
+    /// autostart was switched on by default once; after that the user's toggle wins
+    #[serde(default)]
+    pub autostart_init: bool,
     /// groups pulled to: 0 nowhere (free), 1 top-left, 2 top-right
     pub gravity: i32,
     /// desktop tiles land on the icon grid (else free place)
@@ -589,6 +595,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_blur() -> i32 {
+    2
+}
+
 /// Window zoom per icon size setting.
 pub const ZOOM: [f32; 3] = [0.85, 1.0, 1.2];
 
@@ -600,7 +610,7 @@ impl Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { labels: true, names: true, dots: true, glass: 1, gravity: 1, snap: true, ptitle: true, tnames: true, homes: BTreeMap::new(), isize: 1, lang: sys_lang(), note_toolbar: true }
+        Settings { labels: true, names: true, dots: true, glass: 2, blur: 2, autostart_init: false, gravity: 1, snap: true, ptitle: true, tnames: true, homes: BTreeMap::new(), isize: 1, lang: sys_lang(), note_toolbar: true }
     }
 }
 
@@ -621,7 +631,17 @@ fn settings_path() -> PathBuf {
 }
 
 pub fn load_settings() -> Settings {
-    fs::read_to_string(settings_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+    let raw = fs::read_to_string(settings_path()).ok();
+    let mut set: Settings = raw.as_deref().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+    // v1.1 settings have no "blur" and glass is 0..2: stretch to the 0..4 scale (2 clear -> 4 clear)
+    if let Some(raw) = raw.as_deref() {
+        if !raw.contains("\"blur\"") && set.glass <= 2 {
+            set.glass *= 2;
+        }
+    }
+    set.glass = set.glass.clamp(0, 4);
+    set.blur = set.blur.clamp(0, 4);
+    set
 }
 
 pub fn save_settings(s: &Settings) {

@@ -54,7 +54,7 @@ export component PhotoWidget inherits Window {
 
     in property <image> pic;
     in property <bool> dark;
-    in property <int> glass: 1;
+    in property <int> glass: 2;
     in property <bool> en;
     in property <bool> pinned;
     in-out property <bool> chrome-open: false;
@@ -70,7 +70,7 @@ export component PhotoWidget inherits Window {
     callback move-start();
     callback resize-start();
 
-    property <float> matte: glass == 0 ? 0.40 : glass == 1 ? 0.16 : 0.0;
+    property <float> matte: glass == 0 ? 0.48 : glass == 1 ? 0.34 : glass == 2 ? 0.20 : glass == 3 ? 0.08 : 0.0;
     property <color> fg: dark ? #ffffff : #1b1b1b;
     property <color> accent: dark ? #60cdff : #005fb8;
 
@@ -275,7 +275,7 @@ export component NoteWidget inherits Window {
     in property <length> rendered-h: 32px;
     in-out property <length> scroll-y: 0px;
     in property <bool> dark;
-    in property <int> glass: 1;
+    in property <int> glass: 2;
     in property <bool> en;
     in property <color> tint;
     in property <bool> colored;
@@ -303,7 +303,7 @@ export component NoteWidget inherits Window {
     callback move-start();
     callback resize-start();
 
-    property <float> matte: glass == 0 ? 0.40 : glass == 1 ? 0.16 : 0.0;
+    property <float> matte: glass == 0 ? 0.48 : glass == 1 ? 0.34 : glass == 2 ? 0.20 : glass == 3 ? 0.08 : 0.0;
     property <color> fg: dark ? #ffffff : #1b1b1b;
     property <color> accent: dark ? #60cdff : #005fb8;
 

@@ -82,6 +82,8 @@ struct App {
     unfolded: Option<usize>,
     /// pinned open on the desktop: stays on focus loss / launch, its tile is hidden
     pinned: bool,
+    /// in-folder search text (lowercase); empty = show everything
+    query: String,
 }
 
 /// App-wide state, shared by all folder windows.
@@ -186,6 +188,14 @@ fn main() -> Result<(), slint::PlatformError> {
     }));
     let desktop = win::desktop_dir();
     *g().set.borrow_mut() = model::load_settings();
+    // start with Windows by default (once): after this the settings toggle is the user's word
+    if !g().set.borrow().autostart_init {
+        if !shell::autostart_enabled() {
+            let _ = shell::set_autostart(true);
+        }
+        g().set.borrow_mut().autostart_init = true;
+        model::save_settings(&g().set.borrow());
+    }
     g().dark.set(win::system_dark());
     {
         let s = g().set.borrow();
@@ -398,6 +408,15 @@ fn make_panel() -> Result<(Panel, Shared), slint::PlatformError> {
         });
     }
     panel.on_set_opt(move |key, v| set_opt(key.as_str(), v));
+    {
+        let (a, p) = (app.clone(), panel.as_weak());
+        panel.on_search(move |q| {
+            if let Some(p) = p.upgrade() {
+                a.borrow_mut().query = q.trim().to_lowercase();
+                render(&p, &a);
+            }
+        });
+    }
     {
         let p = panel.as_weak();
         panel.on_page_changed(move |pg| {
@@ -1011,6 +1030,7 @@ fn push_settings(panel: &Panel, set: &model::Settings) {
     panel.set_names(set.names);
     panel.set_dots(set.dots);
     panel.set_glass(set.glass);
+    panel.set_blur(set.blur);
     panel.set_gravity(set.gravity);
     panel.set_snap(set.snap);
     panel.set_ptitle(set.ptitle);
@@ -1043,7 +1063,8 @@ pub(crate) fn set_opt(key: &str, v: i32) {
             "ptitle" => s.ptitle = on,
             "tnames" => (s.tnames, retile) = (on, true),
             "gravity" => (s.gravity, relayout) = (v.clamp(0, 2), true),
-            "glass" => s.glass = v.clamp(0, 2),
+            "glass" => s.glass = v.clamp(0, 4),
+            "blur" => s.blur = v.clamp(0, 4),
             "snap" => (s.snap, snap_now) = (on, on),
             "isize" => (s.isize, rezoom) = (v.clamp(0, 2), v.clamp(0, 2) != s.isize),
             "lang" => s.lang = v.clamp(0, 1),
@@ -1062,7 +1083,10 @@ pub(crate) fn set_opt(key: &str, v: i32) {
     }
     widgets_ui::on_settings_changed(&s);
     for (_, t) in gl.tiles.borrow().iter() {
-        reblur(t, gl.dark.get(), s.glass);
+        reblur(t, gl.dark.get(), s.glass, s.blur);
+    }
+    for (p, _) in &panels {
+        panel_backdrop(p, None);
     }
     if retile {
         // same cells, new cell shape: tile grows / shrinks by the name strip
@@ -1205,44 +1229,11 @@ fn add_tile(
             }
         });
     }
-    {
-        // click on a tile icon: run it right from the desktop, no panel
-        let d = dir.clone();
-        t.on_launch(move |i| {
-            hide_hint();
-            let path = g().tile_items.borrow().get(&d).and_then(|v| v.get(i as usize).cloned());
-            let Some(path) = path else { return };
-            win::open(&path);
-            model::bump_use(&d, &path);
-            // deferred: icons model is rebuilt, the clicked icon belongs to it
-            let d = d.clone();
-            slint::Timer::single_shot(Duration::ZERO, move || refresh_tile(&d));
-        });
-    }
-    {
-        // pointer rests on a tile icon: its name
-        let (d, tw) = (dir.clone(), t.as_weak());
-        {
-            let d = dir.clone();
-            t.on_item_menu(move |i| {
-                let path = g().tile_items.borrow().get(&d).and_then(|v| v.get(i as usize).cloned());
-                let Some(path) = path else { return };
-                let (o, d) = (Owner::Tile(d.clone(), i), d.clone());
-                slint::Timer::single_shot(Duration::ZERO, move || item_menu(o, path, d));
-            });
-        }
-        t.on_hover(move |i, x, y, w, h| {
-            let name = if i < 0 { None } else { g().tile_items.borrow().get(&d).and_then(|v| v.get(i as usize)).map(|f| model::name_of(f)) };
-            if let Some(t) = tw.upgrade() {
-                hint_at(t.window(), name, x, y, w, h);
-            }
-        });
-    }
     if let Some(h) = plat::hwnd_of(t.window()) {
         win::glass(h, dark);
     }
     let s = t.window().scale_factor();
-    let (side_w, side_h) = plat::snap_size(0, 0, s); // min tile = 2x2 cells
+    let (side_w, side_h) = plat::snap_size(0, 0, s); // min tile = 1x1 cell, one desktop icon
     let (x, y, w, h) = if let Some((ax, ay, i)) = dev_row {
         // dev: GF_TILE_AT=x,y puts tiles in a row from that point (free, not snapped)
         (ax + i as i32 * (side_w + 16), ay, side_w, side_h)
@@ -1266,7 +1257,7 @@ fn add_tile(
     taken.push(RECT { left: x, top: y, right: x + w, bottom: y + h });
     t.window().set_size(PhysicalSize::new(w as u32, h as u32));
     t.window().set_position(PhysicalPosition::new(x, y));
-    reblur(&t, dark, glass);
+    reblur(&t, dark, glass, g().set.borrow().blur);
     {
         // user moved/resized the tile: remember it, re-blur what is under it now
         let (tw, d) = (t.as_weak(), dir.clone());
@@ -1275,7 +1266,7 @@ fn add_tile(
             cfg.tile = Some([r.left, r.top, r.right - r.left, r.bottom - r.top]);
             let _ = model::save_cfg(&d, &cfg);
             if let Some(t) = tw.upgrade() {
-                reblur(&t, g().dark.get(), g().set.borrow().glass);
+                reblur(&t, g().dark.get(), g().set.borrow().glass, g().set.borrow().blur);
             }
         });
     }
@@ -2043,18 +2034,40 @@ fn rescan(panel: &Panel, app: &Shared, root: &Path) {
     refresh_tile(root);
 }
 
-/// Tile glass look. Default: real live acrylic (win::glass + NC-active trick), only a matte layer
-/// by glass level. Env GF_FAKE_GLASS=1: old fallback, frosted copy of wallpaper under the tile.
-fn reblur(t: &Tile, dark: bool, glass: i32) {
+/// Tile glass look. Windows 11: real live acrylic (win::glass + NC-active trick), only a matte
+/// layer by glass level. Windows 10 (or GF_FAKE_GLASS=1): frosted copy of the wallpaper under
+/// the tile, tint by glass level, strength by blur level.
+fn reblur(t: &Tile, dark: bool, glass: i32, blur: i32) {
     t.set_glass(glass);
-    if std::env::var("GF_FAKE_GLASS").is_err() {
+    if !win::fake_glass() {
         return;
     }
     let p = t.window().position();
     let sz = t.window().size();
     let r = RECT { left: p.x, top: p.y, right: p.x + sz.width as i32, bottom: p.y + sz.height as i32 };
-    if let Some(img) = win::wallpaper_blur(r, dark, glass) {
+    if let Some(img) = win::wallpaper_blur(r, dark, glass, blur) {
         t.set_backdrop(img);
+    }
+}
+
+/// Panel glass look, same split as tiles: on Windows 10 the open folder panel gets the
+/// frosted-wallpaper backdrop too (it was solid white there). `at` = final rect when the
+/// window is not there yet (opening animation); None = wherever the window is now.
+pub(crate) fn panel_backdrop(panel: &Panel, at: Option<RECT>) {
+    if !win::fake_glass() {
+        return;
+    }
+    let r = at.or_else(|| plat::rect_of(panel.window()));
+    let Some(r) = r else { return };
+    if r.right - r.left < 2 || r.bottom - r.top < 2 {
+        return;
+    }
+    let (glass, blur) = {
+        let s = g().set.borrow();
+        (s.glass, s.blur)
+    };
+    if let Some(img) = win::wallpaper_blur(r, g().dark.get(), glass, blur) {
+        panel.set_backdrop(img);
     }
 }
 
@@ -2096,7 +2109,9 @@ fn open_folder(panel: &Panel, app: &Shared, dir: &Path) {
         let mut st = app.borrow_mut();
         st.folder = Some(model::scan(dir));
         st.unfolded = None;
+        st.query.clear();
     }
+    panel.set_query("".into());
     plat::perf(|| format!("open {:?}: scan {:.1}ms", dir.file_name().unwrap_or_default(), t0.elapsed().as_secs_f64() * 1000.0));
     panel.set_grow_anim(false); // new folder: window takes its size at once
     panel.set_page(0);
@@ -2128,6 +2143,7 @@ fn open_folder(panel: &Panel, app: &Shared, dir: &Path) {
         st.open_p = 0.0;
     }
     panel.set_reveal(1.0);
+    panel_backdrop(panel, Some(to));
     plat::set_zoom_view(panel.window(), zoom_rect(from, to, 0.0), 0.0);
     let _ = panel.show();
     panel.invoke_focus_keys();
@@ -2286,7 +2302,12 @@ fn render(panel: &Panel, app: &Shared) {
     let mut groups = Vec::new();
     for (gi, (g, r)) in f.groups.iter().zip(&rects).enumerate() {
         let mut slots = Vec::new();
-        for (k, path) in g.items.iter().enumerate() {
+        for path in g.items.iter() {
+            // in-folder search: only matching shortcuts are shown (ids still map to files)
+            if !st.query.is_empty() && !model::name_of(path).to_lowercase().contains(&st.query) {
+                continue;
+            }
+            let k = slots.len();
             let id = st.ids.len() as i32;
             st.ids.push(path.clone());
             st.id_group.push(gi);
@@ -2311,7 +2332,7 @@ fn render(panel: &Panel, app: &Shared) {
             h,
             cols: r.w,
             rows: r.rows(),
-            n: g.items.len() as i32,
+            n: slots.len() as i32,
             open: unfolded == Some(gi),
             items: ModelRc::new(VecModel::from(slots)),
         });

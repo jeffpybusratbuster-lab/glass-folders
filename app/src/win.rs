@@ -1,4 +1,4 @@
-﻿// Кратко: всё, что про Windows — стекло окна, иконки ярлыков, запуск, путь к рабочему столу.
+// Кратко: всё, что про Windows — стекло окна, иконки ярлыков, запуск, путь к рабочему столу.
 
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
-use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
 use windows::Win32::UI::Controls::MARGINS;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -65,6 +65,40 @@ pub fn system_dark() -> bool {
 /// Tile: same acrylic. Win11 makes backdrops solid when the window's NC state is
 ///   inactive; tiles never activate, so plat.rs answers WM_NCACTIVATE as always-active -> backdrop
 ///   stays live without taking focus (spike 2026-11-22, examples/spike.rs). wallpaper_blur = fallback.
+/// Windows 11 = build >= 22000 (registry CurrentBuildNumber). Cached: read once.
+pub fn is_win11() -> bool {
+    use std::sync::OnceLock;
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| {
+        let mut v = [0u16; 16];
+        let mut sz = (v.len() * 2) as u32;
+        let ok = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
+                w!("CurrentBuildNumber"),
+                RRF_RT_REG_SZ,
+                None,
+                Some(v.as_mut_ptr() as _),
+                Some(&mut sz),
+            )
+            .is_ok()
+        };
+        if !ok {
+            return true; // unknown: keep the original Windows 11 behaviour
+        }
+        let len = v.iter().position(|&c| c == 0).unwrap_or(0);
+        String::from_utf16_lossy(&v[..len]).trim().parse::<u32>().map(|b| b >= 22000).unwrap_or(true)
+    })
+}
+
+/// Frosted-wallpaper backdrop instead of system acrylic: always on Windows 10
+/// (the Win11 backdrop attribute is ignored there, tiles/panel would be solid),
+/// or forced anywhere with GF_FAKE_GLASS=1.
+pub fn fake_glass() -> bool {
+    !is_win11() || std::env::var("GF_FAKE_GLASS").is_ok()
+}
+
 pub fn glass(hwnd: HWND, dark: bool) {
     unsafe {
         let d: i32 = dark as i32;
@@ -393,10 +427,12 @@ unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
 }
 
 /// Frosted copy of the desktop wallpaper under screen rect `r` (primary monitor), acrylic-like tint.
-/// glass: 0 dense .. 2 clear (how much of the wallpaper shows through the tint).
-pub fn wallpaper_blur(r: RECT, dark: bool, glass: i32) -> Option<Image> {
+/// glass: 0 dense .. 4 clear (how much of the wallpaper shows through the tint).
+/// blur: 0 weak .. 4 strong (box radius in downscaled px).
+pub fn wallpaper_blur(r: RECT, dark: bool, glass: i32, blur: i32) -> Option<Image> {
     const DOWN: f64 = 4.0; // work at 1/4 size: cheap, and blur hides it
-    const MARGIN: i32 = 6; // extra pixels so blur near edges uses real neighbours
+    let radius = [0usize, 1, 3, 5, 8][blur.clamp(0, 4) as usize];
+    let margin = (radius as i32 * 3).max(2); // extra pixels so blur near edges uses real neighbours
     unsafe {
         let mut wp = [0u16; 260];
         SystemParametersInfoW(SPI_GETDESKWALLPAPER, wp.len() as u32, Some(wp.as_mut_ptr() as _), Default::default()).ok()?;
@@ -436,17 +472,19 @@ pub fn wallpaper_blur(r: RECT, dark: bool, glass: i32) -> Option<Image> {
         let ty0 = (r.top as f64 / DOWN + oy).floor() as i32;
         let tx1 = (r.right as f64 / DOWN + ox).ceil() as i32;
         let ty1 = (r.bottom as f64 / DOWN + oy).ceil() as i32;
-        let x0 = (tx0 - MARGIN).clamp(0, tw as i32 - 1);
-        let y0 = (ty0 - MARGIN).clamp(0, th as i32 - 1);
-        let x1 = (tx1 + MARGIN).clamp(x0 + 1, tw as i32);
-        let y1 = (ty1 + MARGIN).clamp(y0 + 1, th as i32);
+        let x0 = (tx0 - margin).clamp(0, tw as i32 - 1);
+        let y0 = (ty0 - margin).clamp(0, th as i32 - 1);
+        let x1 = (tx1 + margin).clamp(x0 + 1, tw as i32);
+        let y1 = (ty1 + margin).clamp(y0 + 1, th as i32);
         let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
         let mut buf = vec![0u8; w * h * 4];
         let rect = WICRect { X: x0, Y: y0, Width: w as i32, Height: h as i32 };
         conv.CopyPixels(&rect, (w * 4) as u32, &mut buf).ok()?;
 
-        for _ in 0..3 {
-            box_blur(&mut buf, w, h, 3); // 3 box passes ~ gaussian
+        if radius > 0 {
+            for _ in 0..3 {
+                box_blur(&mut buf, w, h, radius); // 3 box passes ~ gaussian
+            }
         }
 
         // crop to tile, add acrylic tint (luminosity layer)
@@ -454,7 +492,7 @@ pub fn wallpaper_blur(r: RECT, dark: bool, glass: i32) -> Option<Image> {
         let cy = (ty0 - y0).clamp(0, h as i32 - 1) as usize;
         let cw = ((tx1 - tx0) as usize).min(w - cx).max(1);
         let ch = ((ty1 - ty0) as usize).min(h - cy).max(1);
-        let k = [0.55, 0.32, 0.12][glass.clamp(0, 2) as usize];
+        let k = [0.62, 0.48, 0.34, 0.20, 0.08][glass.clamp(0, 4) as usize];
         let tint = if dark { 32.0 } else { 243.0 };
         let mut pb = SharedPixelBuffer::<Rgba8Pixel>::new(cw as u32, ch as u32);
         for (i, px) in pb.make_mut_slice().iter_mut().enumerate() {
