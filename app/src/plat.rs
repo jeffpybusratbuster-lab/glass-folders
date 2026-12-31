@@ -274,21 +274,31 @@ pub const GRIP: f32 = 16.0;
 pub const CELL_W: f32 = 54.0;
 pub const CELL_H: f32 = 54.0; // square cells: 1x1 glass box matches a desktop app icon
 const PAD_W: f32 = 12.0; // tile width  = cols * CELL_W + PAD_W
-const PAD_H: f32 = 38.5; // tile height = rows * CELL_H + PAD_H (glass + name label below)
-pub const LABEL_H: f32 = 36.0; // name label strip below glass, logical px (2 desktop label lines)
 const MIN_CELLS: i32 = 1; // one cell = one desktop icon
 
-/// Tile row pitch + vertical padding: with name label below glass (54, 36), or without (54, 12).
-fn tile_v() -> (f32, f32) {
-    if TILE_NAMED.with(|v| v.get()) { (CELL_H, PAD_H) } else { (CELL_W, PAD_W) }
+/// Label strip below the glass, physical px: (gap, text box, strip), from the system
+/// icon-title font metrics (desk::label_strip). Physical, NOT logical: the strip must
+/// hold two lines of the desktop label font whatever the tile zoom is — a fixed
+/// logical strip shrank with the small-icon zoom and clipped the second line.
+pub fn label_strip_px() -> (i32, i32, i32) {
+    let m = desk_metrics();
+    crate::desk::label_strip(m.font, m.line)
+}
+
+/// Label strip height, physical px.
+pub fn label_h_px(_s: f32) -> i32 { label_strip_px().2 }
+
+/// Tile row pitch + vertical padding (logical px): named = label strip + slack, else PAD_W.
+fn tile_v(s: f32) -> (f32, f32) {
+    if TILE_NAMED.with(|v| v.get()) { (CELL_H, label_h_px(s) as f32 / s + 2.5) } else { (CELL_W, PAD_W) }
 }
 
 /// Tile size in cells (cols, rows) for a size in physical px, min 1x1.
 pub fn tile_cells(w: i32, h: i32, s: f32) -> (i32, i32) {
-    let (ch, ph) = tile_v();
+    let (ch, ph) = tile_v(s);
     // 1x1 tile window is one desktop cell wide / icon+label tall (see tile_size)
     if let Some((sp, _)) = desk_grid() {
-        let (icon, _, _) = desk_metrics();
+        let icon = desk_metrics().icon;
         let named = TILE_NAMED.with(|v| v.get());
         let one_w = if named { sp.x } else { icon };
         let one_h = icon + if named { label_h_px(s) } else { 0 };
@@ -307,12 +317,12 @@ pub fn tile_size(cols: i32, rows: i32, s: f32) -> (i32, i32) {
     // width like a desktop label), glass box = icon graphic size, label below it.
     if cols <= 1 && rows <= 1 {
         if let Some((sp, _)) = desk_grid() {
-            let (icon, _, _) = desk_metrics();
+            let icon = desk_metrics().icon.min(sp.x);
             let named = TILE_NAMED.with(|v| v.get());
             return if named { (sp.x, icon + label_h_px(s)) } else { (icon, icon) };
         }
     }
-    let (ch, ph) = tile_v();
+    let (ch, ph) = tile_v(s);
     (((cols as f32 * CELL_W + PAD_W) * s).round() as i32, ((rows as f32 * ch + ph) * s).round() as i32)
 }
 
@@ -327,7 +337,7 @@ pub fn set_tile_named(on: bool) {
     TILE_NAMED.with(|v| v.set(on));
 }
 
-/// One axis onto a grid: nearest origin + n*pitch, shifted by `off` (centering in the cell).
+/// One axis onto a grid: nearest origin + n*pitch, shifted by `off`.
 fn snap_axis(v: i32, origin: i32, pitch: i32, off: i32) -> i32 {
     if pitch <= 0 {
         return v;
@@ -335,35 +345,109 @@ fn snap_axis(v: i32, origin: i32, pitch: i32, off: i32) -> i32 {
     origin + off + ((v - origin - off) as f32 / pitch as f32).round() as i32 * pitch
 }
 
+/// Signed distance from `v` to the nearest lattice point origin + n*pitch (0 = on it).
+fn lattice_offset_axis(v: i32, origin: i32, pitch: i32) -> i32 {
+    if pitch <= 0 {
+        return 0;
+    }
+    let d = (v - origin).rem_euclid(pitch);
+    if d > pitch / 2 { d - pitch } else { d }
+}
+
+/// How far a glass box's top-left corner sits from the desktop icon lattice
+/// (0, 0 = exactly where a neighbouring app icon's graphic stands). For diag.
+pub fn lattice_offset(x: i32, y: i32) -> (i32, i32) {
+    match desk_grid() {
+        Some((sp, origin)) => (lattice_offset_axis(x, origin.x, sp.x), lattice_offset_axis(y, origin.y, sp.y)),
+        None => (0, 0),
+    }
+}
+
 thread_local! {
-    /// Explorer's desktop icon grid (spacing, origin), read once: it only changes when the
-    /// user changes icon size/spacing, and the next start picks that up.
+    /// Explorer's desktop icon grid (spacing, icon-graphic origin), physical px.
+    /// Re-read by refresh_desk() when the system says it may have changed (DPI /
+    /// display / settings change) and on a slow poll (icon size via Ctrl+wheel
+    /// broadcasts nothing) — never frozen at the first read.
     static DESK_GRID: Cell<Option<(POINT, POINT)>> = const { Cell::new(None) };
+    static DESK_METRICS: RefCell<Option<crate::desk::DeskMetrics>> = const { RefCell::new(None) };
+    static ON_DESK_CHANGED: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    static DESK_REFRESH_PENDING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Called (debounced) after refresh_desk() found new grid/metrics: re-layout tiles.
+pub fn set_on_desk_changed(f: impl Fn() + 'static) {
+    ON_DESK_CHANGED.with(|q| *q.borrow_mut() = Some(Rc::new(f)));
 }
 
 fn desk_grid() -> Option<(POINT, POINT)> {
     if let Some(g) = DESK_GRID.with(|c| c.get()) {
         return Some(g);
     }
-    let g = crate::desk::desktop_grid()?;
-    DESK_GRID.with(|c| c.set(Some(g)));
-    Some(g)
+    refresh_desk();
+    DESK_GRID.with(|c| c.get())
 }
 
-thread_local! {
-    static DESK_METRICS: Cell<Option<(i32, i32, i32)>> = const { Cell::new(None) };
+/// Desktop icon metrics (physical px) from Explorer/system, cached between refreshes.
+pub fn desk_metrics() -> crate::desk::DeskMetrics {
+    if let Some(m) = DESK_METRICS.with(|c| c.borrow().clone()) {
+        return m;
+    }
+    refresh_desk();
+    DESK_METRICS.with(|c| c.borrow().clone()).unwrap_or_else(crate::desk::fallback_metrics)
 }
 
-/// (icon graphic px, label font px, label weight) physical, from Explorer/system.
-pub fn desk_metrics() -> (i32, i32, i32) {
-    if let Some(m) = DESK_METRICS.with(|c| c.get()) { return m; }
-    let m = crate::desk::desktop_metrics();
-    DESK_METRICS.with(|c| c.set(Some(m)));
-    m
+/// Re-read the desktop grid + icon metrics from the system. True = something changed
+/// (tiles should re-layout); Explorer being mid-restart keeps the previous values.
+/// First successful read also counts as a change and is logged to diag.log.
+pub fn refresh_desk() -> bool {
+    let mut changed = false;
+    if let Some(m) = crate::desk::desktop_metrics() {
+        if DESK_METRICS.with(|c| c.borrow().as_ref() != Some(&m)) {
+            let (gap, text_h, strip) = crate::desk::label_strip(m.font, m.line);
+            crate::desk::diag(&format!(
+                "metrics raw_icon={} dpi={} icon={} font={} line={} family={:?} weight={} label_gap={gap} label_text_h={text_h} label_strip={strip} two_lines={}",
+                m.raw_icon, m.dpi, m.icon, m.font, m.line, m.family, m.weight, 2 * m.line
+            ));
+            DESK_METRICS.with(|c| *c.borrow_mut() = Some(m));
+            changed = true;
+        }
+    }
+    if let Some(g) = crate::desk::desktop_grid() {
+        if DESK_GRID.with(|c| c.get()) != Some(g) {
+            DESK_GRID.with(|c| c.set(Some(g)));
+            let (sp, origin) = g;
+            let icon = desk_metrics_peek().map(|m| m.icon).unwrap_or(0);
+            crate::desk::diag(&format!(
+                "grid spacing=({},{}) icon_origin=({},{}) cell_origin=({},{})",
+                sp.x, sp.y, origin.x, origin.y,
+                origin.x - (sp.x - icon) / 2, origin.y
+            ));
+            changed = true;
+        }
+    }
+    changed
 }
 
-/// Label strip height, physical px.
-pub fn label_h_px(s: f32) -> i32 { (LABEL_H * s).round() as i32 }
+fn desk_metrics_peek() -> Option<crate::desk::DeskMetrics> {
+    DESK_METRICS.with(|c| c.borrow().clone())
+}
+
+/// The system hinted the desktop geometry may have changed (WM_DPICHANGED /
+/// WM_DISPLAYCHANGE / WM_SETTINGCHANGE): re-read after a short debounce (bursts of
+/// these arrive per window), and re-layout tiles if anything actually moved.
+pub fn schedule_desk_refresh() {
+    if offscreen() || DESK_REFRESH_PENDING.with(|p| p.replace(true)) {
+        return;
+    }
+    slint::Timer::single_shot(Duration::from_millis(300), || {
+        DESK_REFRESH_PENDING.with(|p| p.set(false));
+        if refresh_desk() {
+            if let Some(f) = ON_DESK_CHANGED.with(|q| q.borrow().clone()) {
+                f();
+            }
+        }
+    });
+}
 
 /// Grid step (physical px) tiles move by when looking for a free spot.
 pub fn grid_pitch(s: f32) -> (i32, i32) {
@@ -373,17 +457,47 @@ pub fn grid_pitch(s: f32) -> (i32, i32) {
     }
 }
 
-/// Snap a tile position (physical px) onto Explorer's desktop icon grid, centered in its
-/// cell like an app icon, so tiles stand in line with the other desktop icons. Falls back
-/// to the tile's own cell pitch from the work-area corner when Explorer has no view yet.
-pub fn snap_pos(x: i32, y: i32, s: f32) -> (i32, i32) {
+/// Glass box inset from the tile window's left edge, physical px: a 1x1 named tile's
+/// window is one desktop cell wide and its icon-sized glass sits centered in it;
+/// an unnamed 1x1 window IS the glass; bigger tiles pad by 6 logical px.
+pub fn glass_inset_px(w: i32, s: f32) -> i32 {
+    let icon = desk_metrics().icon;
+    if w <= icon * 8 / 5 {
+        ((w - icon) / 2).max(0)
+    } else {
+        (6.0 * s).round() as i32
+    }
+}
+
+/// Cell rect (physical px) a desktop icon at graphic corner `p` occupies: the cell
+/// starts half the spare width left of the graphic, so neighbouring cells abut
+/// exactly and a tile window standing in one cell never overlaps the next icon.
+pub fn icon_cell_rect(p: POINT, s: f32) -> RECT {
+    match desk_grid() {
+        Some((sp, _)) => {
+            let inset = (sp.x - desk_metrics().icon.min(sp.x)) / 2;
+            RECT { left: p.x - inset, top: p.y, right: p.x - inset + sp.x, bottom: p.y + sp.y }
+        }
+        None => {
+            let (w, h) = snap_size(0, 0, s);
+            RECT { left: p.x, top: p.y, right: p.x + w, bottom: p.y + h }
+        }
+    }
+}
+
+/// Snap a tile position (physical px, window top-left; `w` = window width) onto
+/// Explorer's desktop icon grid so the GLASS box stands exactly where a desktop
+/// icon graphic stands: glass left on the icon lattice (equal gaps to neighbours),
+/// glass top level with the icon row. The window itself therefore sits half the
+/// spare cell width LEFT of the icon spot — GetItemPosition is the graphic's
+/// corner, not the cell's; treating it as the cell corner shifted the glass
+/// right by that inset (60px gap left / 20px right instead of 40/40).
+/// Falls back to the tile's own cell pitch when Explorer has no view yet.
+pub fn snap_pos(x: i32, y: i32, w: i32, s: f32) -> (i32, i32) {
     if let Some((sp, origin)) = desk_grid() {
-        let (tw, _th) = snap_size(0, 0, s); // 1x1 tile window = one desktop cell wide
-        // window left = cell left (named) so glass/label centers match the icon's;
-        // unnamed window is icon-wide and centers in the cell. Top = icon top.
-        let off_x = ((sp.x - tw) / 2).max(0);
-        let off_y = 0;
-        return (snap_axis(x, origin.x, sp.x, off_x), snap_axis(y, origin.y, sp.y, off_y));
+        let tw = if w > 0 { w } else { snap_size(0, 0, s).0 };
+        let off_x = -glass_inset_px(tw, s);
+        return (snap_axis(x, origin.x, sp.x, off_x), snap_axis(y, origin.y, sp.y, 0));
     }
     let wa = crate::win::work_area();
     let snap = |v: i32, o: i32, pitch: f32| o + (((v - o) as f32 / (pitch * s)).round() * pitch * s).round() as i32;
@@ -392,15 +506,28 @@ pub fn snap_pos(x: i32, y: i32, s: f32) -> (i32, i32) {
 
 #[cfg(test)]
 mod snap_tests {
-    use super::snap_axis;
+    use super::{lattice_offset_axis, snap_axis};
     // catches: tile landing half a cell off the desktop icon grid (not in line with app icons)
     #[test]
     fn snap_axis_centers_in_desktop_cell() {
-        // spacing 112, origin residue 10, tile 99 wide -> offset 6; cells at 16, 128, 240
         assert_eq!(snap_axis(20, 10, 112, 6), 16);
         assert_eq!(snap_axis(120, 10, 112, 6), 128);
         assert_eq!(snap_axis(240, 10, 112, 6), 240);
         assert_eq!(snap_axis(-50, 10, 112, 6), -96);
+    }
+    // catches: window snapped to the icon graphic's corner instead of the cell corner,
+    // shifting the glass right by the cell inset (unequal gaps to neighbouring icons)
+    #[test]
+    fn window_sits_left_of_icon_spot_by_inset() {
+        // spacing 112, icon 72 -> inset 20; icon spots x=20+112n, window lefts x=0+112n
+        assert_eq!(snap_axis(132, 20, 112, -20), 112); // saved old spot migrates left
+        assert_eq!(snap_axis(112, 20, 112, -20), 112); // already right: stays
+        assert_eq!(snap_axis(468, 20, 112, -20), 448);
+        assert_eq!(snap_axis(0, 20, 112, -20), 0);
+        // glass left = window left + inset lands exactly on the icon lattice
+        assert_eq!(lattice_offset_axis(112 + 20, 20, 112), 0);
+        assert_eq!(lattice_offset_axis(152, 20, 112), 20); // the old shifted glass
+        assert_eq!(lattice_offset_axis(488, 2, 162), 0);
     }
 }
 const DRAG_START: i32 = 4; // px before press becomes drag (else it is a click)
@@ -1504,7 +1631,7 @@ impl GfWindow {
                 // land: size on whole cells, place on grid (setting) -> short glide there
                 let s = self.scale.get();
                 let (w, h) = snap_size(r.right - r.left, r.bottom - r.top, s);
-                let (x, y) = if SNAP.with(|v| v.get()) { snap_pos(r.left, r.top, s) } else { (r.left, r.top) };
+                let (x, y) = if SNAP.with(|v| v.get()) { snap_pos(r.left, r.top, w, s) } else { (r.left, r.top) };
                 self.glide_to(RECT { left: x, top: y, right: x + w, bottom: y + h });
             } else if let Some(f) = self.on_moved.borrow().clone() {
                 f(r);
@@ -1519,7 +1646,7 @@ impl GfWindow {
         let PhysicalSize { width: w, height: h } = self.size.get();
         // layered tile: the label strip below the glass is alpha 0 = click-through, so the
         // resize grip sits at the glass box's own bottom-right corner instead
-        let label = if self.layered.get() && TILE_NAMED.with(|v| v.get()) { LABEL_H } else { 0.0 };
+        let label = if self.layered.get() && TILE_NAMED.with(|v| v.get()) { label_h_px(s) as f32 / s } else { 0.0 };
         let bottom = h as f32 / s - label;
         p.x > w as f32 / s - GRIP && p.y > bottom - GRIP && p.y <= bottom
     }
@@ -2090,6 +2217,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             let scale = dpi * g.zoom.get();
             g.scale.set(scale);
             g.window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: scale });
+            schedule_desk_refresh();
+        }
+        // icon font / spacing / theme changed in Settings: desktop geometry may differ now
+        WM_SETTINGCHANGE => {
+            schedule_desk_refresh();
         }
         WM_NCCALCSIZE if wp.0 != 0 => return LRESULT(0),
         // Thick frame -> Windows clamps size to a min track size (~136x39); this lifts the width part
@@ -2120,6 +2252,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_DISPLAYCHANGE => {
             schedule_desktop_reconcile();
+            schedule_desk_refresh();
         }
         WM_DROPFILES => {
             use windows::Win32::UI::Shell::{DragFinish, DragQueryPoint, HDROP};

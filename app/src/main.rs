@@ -110,6 +110,7 @@ struct Global {
     /// desktop watcher: changed desktop entries waiting for the debounce (None inside = everything)
     watch_touched: RefCell<Option<Option<Vec<PathBuf>>>>,
     watch_timer: RefCell<Option<slint::Timer>>,
+    desk_timer: RefCell<Option<slint::Timer>>,
     tray: RefCell<Option<win::Tray>>,
 }
 
@@ -255,6 +256,18 @@ fn main() -> Result<(), slint::PlatformError> {
 
     icons::on_ready(icons_ready);
     let native = make_tiles(&desktop, &killed)?;
+    // desktop geometry changed under us (DPI/display/settings via plat, or icon size
+    // via Ctrl+wheel which broadcasts nothing -> slow poll): re-read + re-layout tiles
+    plat::set_on_desk_changed(relayout_tiles);
+    if script.is_none() {
+        let t = slint::Timer::default();
+        t.start(slint::TimerMode::Repeated, Duration::from_secs(5), || {
+            if plat::refresh_desk() {
+                relayout_tiles();
+            }
+        });
+        *g().desk_timer.borrow_mut() = Some(t);
+    }
     prefetch_icons();
     // tiles stand where the folders were -> hide the folder icons (dev: GF_KEEP_ICONS=1 keeps them)
     hide::start(&native);
@@ -1237,7 +1250,7 @@ pub(crate) fn set_opt(key: &str, v: i32) {
         // grid switched on: every tile onto the grid now
         for (d, t) in gl.tiles.borrow().iter() {
             let Some(r) = plat::rect_of(t.window()) else { continue };
-            let (x, y) = plat::snap_pos(r.left, r.top, t.window().scale_factor());
+            let (x, y) = plat::snap_pos(r.left, r.top, r.right - r.left, t.window().scale_factor());
             t.window().set_position(PhysicalPosition::new(x, y));
             let mut cfg = model::load_cfg(d);
             cfg.tile = Some([x, y, r.right - r.left, r.bottom - r.top]);
@@ -1311,11 +1324,11 @@ fn make_tiles(desktop: &Path, killed: &HashMap<PathBuf, POINT>) -> Result<HashMa
     let folders: Vec<model::Folder> = model::list_folders(desktop).iter().map(|d| model::scan(d)).collect();
     // cells of the desktop icons that stay visible (a tiled folder's own icon goes away):
     // a tile must stand in line with them, not on top of one
-    let (sp_x, sp_y) = desk::desktop_grid().map(|(sp, _)| (sp.x, sp.y)).unwrap_or((112, 140));
+    let s0 = plat::desk_metrics().dpi as f32 / 96.0 * g().set.borrow().zoom();
     let mut taken: Vec<RECT> = native
         .iter()
         .filter(|(p, _)| !folders.iter().any(|f| model::same_path(&f.dir, p)))
-        .map(|(_, p)| RECT { left: p.x, top: p.y, right: p.x + sp_x, bottom: p.y + sp_y })
+        .map(|(_, p)| plat::icon_cell_rect(*p, s0))
         .collect();
     let dev_row = std::env::var("GF_TILE_AT")
         .ok()
@@ -1328,12 +1341,64 @@ fn make_tiles(desktop: &Path, killed: &HashMap<PathBuf, POINT>) -> Result<HashMa
 }
 
 /// Push Explorer's icon size + icon-title font into a tile (logical px for Slint).
+/// Physical metrics divided by the window scale (DPI x zoom) render back at exactly
+/// the desktop's physical size, whatever the zoom setting is.
 fn push_tile_metrics(t: &Tile) {
     let s = t.window().scale_factor();
-    let (icon, font, weight) = plat::desk_metrics();
-    t.set_icon_w(icon as f32 / s);
-    t.set_label_font(font as f32 / s);
-    t.set_label_weight(weight);
+    let m = plat::desk_metrics();
+    let (gap, text_h, strip) = plat::label_strip_px();
+    t.set_icon_w(m.icon as f32 / s);
+    t.set_label_font(m.font as f32 / s);
+    t.set_label_weight(m.weight);
+    t.set_label_family(m.family.into());
+    t.set_label_gap(gap as f32 / s);
+    t.set_label_text_h(text_h as f32 / s);
+    t.set_label_strip(strip as f32 / s);
+}
+
+/// One diag line proving a tile's final geometry: window rect, glass rect, signed
+/// distance of the glass corner from the desktop icon lattice (0,0 = in line with
+/// the neighbouring icons), and that the label box holds two full label lines.
+fn diag_tile(dir: &Path, t: &Tile) {
+    let Some(r) = plat::rect_of(t.window()) else { return };
+    let s = t.window().scale_factor();
+    let m = plat::desk_metrics();
+    let inset = plat::glass_inset_px(r.right - r.left, s);
+    let (gx, gy) = (r.left + inset, r.top);
+    let (dx, dy) = plat::lattice_offset(gx, gy);
+    let (_gap, text_h, strip) = plat::label_strip_px();
+    let named = g().set.borrow().tnames;
+    let (gw, gh) = (r.right - r.left - 2 * inset, r.bottom - r.top - if named { strip } else { 0 });
+    desk::diag(&format!(
+        "tile {} window=({},{},{},{}) glass=({gx},{gy},{gw},{gh}) lattice_dx={dx} lattice_dy={dy} label_font={} label_line={} label_text_h={text_h} label_strip={strip} label_fits={}",
+        dir.display(), r.left, r.top, r.right - r.left, r.bottom - r.top,
+        m.font, m.line, text_h >= 2 * m.line
+    ));
+}
+
+/// Desktop grid/metrics changed (DPI, display, icon size/spacing, label font):
+/// every tile re-reads the metrics, re-sizes to its cells and, with snap on,
+/// re-lands its glass exactly on the new icon lattice.
+fn relayout_tiles() {
+    let (dark, glass, blur, snap) = {
+        let s = g().set.borrow();
+        (g().dark.get(), s.glass, s.blur, s.snap)
+    };
+    for (d, t) in g().tiles.borrow().iter() {
+        let Some(r) = plat::rect_of(t.window()) else { continue };
+        let sc = t.window().scale_factor();
+        let (c, rows) = plat::tile_cells(r.right - r.left, r.bottom - r.top, sc);
+        push_tile_metrics(t);
+        let (w, h) = plat::tile_size(c, rows, sc);
+        let (x, y) = if snap { plat::snap_pos(r.left, r.top, w, sc) } else { (r.left, r.top) };
+        t.window().set_size(PhysicalSize::new(w as u32, h as u32));
+        t.window().set_position(PhysicalPosition::new(x, y));
+        reblur(t, dark, glass, blur);
+        let mut cfg = model::load_cfg(d);
+        cfg.tile = Some([x, y, w, h]);
+        let _ = model::save_cfg(d, &cfg);
+        diag_tile(d, t);
+    }
 }
 
 /// One desktop tile for folder `f` (wired, placed, shown unless pinned), pushed to g().tiles.
@@ -1407,11 +1472,11 @@ fn add_tile(
         // desktop icons at start too, and if that cell is another icon's / tile's, move
         // to the nearest free cell instead of covering it.
         let (x, y) = if g().set.borrow().snap {
-            let (x, y) = plat::snap_pos(sx, sy, s);
+            let (x, y) = plat::snap_pos(sx, sy, w, s);
             // any overlap with a visible icon's bounding rect (icon + label) counts:
             // covering just the label text is already the bug the user sees
             let hit = taken.iter().any(|r| x < r.right && x + w > r.left && y < r.bottom && y + h > r.top);
-            desk::diag(&format!("tile {} saved=({sx},{sy},{sw},{sh}) scale={s} snapped=({x},{y},{w},{h}) hit={hit} taken={:?}", dir.display(), taken.iter().map(|r| (r.left, r.top, r.right, r.bottom)).collect::<Vec<_>>()));
+            desk::diag(&format!("tile {} saved=({sx},{sy},{sw},{sh}) scale={s} snapped=({x},{y},{w},{h}) hit={hit}", dir.display()));
             let (x, y) = if hit { free_spot((x, y), w, h, taken, s) } else { (x, y) };
             if (x, y) != (sx, sy) {
                 let mut cfg = f.cfg.clone();
@@ -1438,6 +1503,7 @@ fn add_tile(
     taken.push(RECT { left: x, top: y, right: x + w, bottom: y + h });
     t.window().set_size(PhysicalSize::new(w as u32, h as u32));
     t.window().set_position(PhysicalPosition::new(x, y));
+    diag_tile(&dir, &t);
     reblur(&t, dark, glass, g().set.borrow().blur);
     {
         // user moved/resized the tile: remember it, re-blur what is under it now
@@ -1465,7 +1531,7 @@ fn add_tile(
 fn free_spot(start: (i32, i32), w: i32, h: i32, taken: &[RECT], s: f32) -> (i32, i32) {
     let wa = win::work_area();
     let (cw, ch) = plat::grid_pitch(s);
-    let clamp = |x: i32, y: i32| plat::snap_pos(x.clamp(wa.left, (wa.right - w).max(wa.left)), y.clamp(wa.top, (wa.bottom - h).max(wa.top)), s);
+    let clamp = |x: i32, y: i32| plat::snap_pos(x.clamp(wa.left, (wa.right - w).max(wa.left)), y.clamp(wa.top, (wa.bottom - h).max(wa.top)), w, s);
     let (x0, y0) = clamp(start.0, start.1);
     let free = |x: i32, y: i32| {
         !taken.iter().any(|r| x < r.right && x + w > r.left && y < r.bottom && y + h > r.top)
@@ -1842,12 +1908,12 @@ fn add_tiles(dirs: &[PathBuf]) {
     let native = if std::env::var("GF_SCRIPT").is_ok() { HashMap::new() } else { desk::icon_positions().unwrap_or_default() };
     let mut taken: Vec<RECT> = g().tiles.borrow().iter().filter_map(|(_, t)| plat::rect_of(t.window())).collect();
     // visible desktop icon cells are taken too (the new folders' own icons go away)
-    let (sp_x, sp_y) = desk::desktop_grid().map(|(sp, _)| (sp.x, sp.y)).unwrap_or((112, 140));
+    let s0 = plat::desk_metrics().dpi as f32 / 96.0 * g().set.borrow().zoom();
     taken.extend(
         native
             .iter()
             .filter(|(p, _)| !dirs.iter().any(|d| model::same_path(d, p)))
-            .map(|(_, p)| RECT { left: p.x, top: p.y, right: p.x + sp_x, bottom: p.y + sp_y }),
+            .map(|(_, p)| plat::icon_cell_rect(*p, s0)),
     );
     let ipx = main_panel().map(|(p, _)| px(48.0, icon_scale(p.window()))).unwrap_or(48);
     for d in dirs {
@@ -2242,8 +2308,7 @@ fn reblur(t: &Tile, dark: bool, glass: i32, blur: i32) {
     let label_h = if named { plat::label_h_px(s) } else { 0 };
     let glass_bottom = p.y + sz.height as i32 - label_h;
     // 1x1 glass box is icon-sized, centered in the cell-wide window: crop backdrop to it
-    let (icon, _, _) = plat::desk_metrics();
-    let inset = if (sz.width as i32) <= icon * 8 / 5 { ((sz.width as i32 - icon) / 2).max(0) } else { (6.0 * s).round() as i32 };
+    let inset = plat::glass_inset_px(sz.width as i32, s);
     let r = RECT { left: p.x + inset, top: p.y, right: p.x + sz.width as i32 - inset, bottom: glass_bottom };
     if let Some(img) = win::wallpaper_blur(r, dark, glass, blur) {
         t.set_backdrop(img);

@@ -21,8 +21,8 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
-use windows::Win32::Graphics::Gdi::LOGFONTW;
-use windows::Win32::UI::HiDpi::GetDpiForSystem;
+use windows::Win32::Graphics::Gdi::{CreateFontIndirectW, DeleteObject, GetDC, GetTextMetricsW, ReleaseDC, SelectObject, LOGFONTW, TEXTMETRICW};
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 
 const HIDDEN: u32 = 0x2; // FILE_ATTRIBUTE_HIDDEN
 const SYSTEM: u32 = 0x4; // FILE_ATTRIBUTE_SYSTEM: Hidden+System = "super-hidden", Explorer keeps
@@ -209,9 +209,10 @@ pub fn icon_positions() -> Option<HashMap<PathBuf, POINT>> {
     listed.then_some(out)
 }
 
-/// Desktop icon grid: (cell spacing, grid origin) in physical px, from Explorer itself
-/// (IFolderView::GetSpacing + the spots icons actually stand on), so a tile can land
-/// exactly in line with the neighbouring app icons. None = no desktop view yet.
+/// Desktop icon grid: (cell spacing, icon origin) in physical px, from Explorer itself
+/// (IFolderView::GetSpacing + the spots icons actually stand on). The origin is the
+/// residue of the icon *graphic's* top-left corner (GetItemPosition), NOT the cell
+/// corner: the cell starts half the spare width further left. None = no desktop view.
 pub fn desktop_grid() -> Option<(POINT, POINT)> {
     let mut spacing = POINT::default();
     let mut spots: Vec<POINT> = Vec::new();
@@ -241,16 +242,45 @@ pub fn desktop_grid() -> Option<(POINT, POINT)> {
         }
         best.0
     };
-    diag(&format!("grid spacing=({},{}) spots={:?}", spacing.x, spacing.y, spots.iter().map(|p| (p.x, p.y)).collect::<Vec<_>>()));
     let xs: Vec<i32> = spots.iter().map(|p| p.x).collect();
     let ys: Vec<i32> = spots.iter().map(|p| p.y).collect();
     Some((spacing, POINT { x: residue(&xs, spacing.x), y: residue(&ys, spacing.y) }))
 }
 
-/// Desktop icon metrics in physical px: icon graphic size + icon-title font size/weight,
-/// read from Explorer (IFolderView2) and the system icon-title LOGFONT, so a 1x1 tile's
-/// glass box and name label match the neighbouring desktop icons exactly.
-pub fn desktop_metrics() -> (i32, i32, i32) {
+/// Desktop icon metrics in physical px, all read from the system (no guessed ratios):
+/// icon graphic size from Explorer (IFolderView2, nominal/logical px -> scaled by the
+/// desktop window's DPI), icon-title font from SPI_GETICONTITLELOGFONT (already scaled
+/// to the system DPI -> rescaled to the desktop DPI), label line height measured with
+/// GDI text metrics on that exact font. A 1x1 tile's glass box and name label then
+/// match the neighbouring desktop icons exactly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DeskMetrics {
+    pub icon: i32,       // icon graphic size, physical px
+    pub font: i32,       // icon-title font size, physical px
+    pub weight: i32,
+    pub family: String,  // icon-title font face
+    pub line: i32,       // label line height (GDI tmHeight + external leading), physical px
+    pub dpi: u32,        // desktop window DPI the physical px above are for
+    pub raw_icon: i32,   // IFolderView2 nominal icon size before DPI scaling (diag)
+}
+
+/// Label strip geometry (physical px): (gap under glass, text box height, strip height).
+/// The text box holds two full label lines plus slack for the renderer's own line
+/// spacing, so a wrapped two-line name ("New folder") is never clipped or elided.
+pub fn label_strip(font: i32, line: i32) -> (i32, i32, i32) {
+    let gap = (font / 6).max(2);
+    let text_h = 2 * line + (font * 2 / 5).max(4);
+    (gap, text_h, gap + text_h + 4) // +4: shadow offset + breathing room at the bottom
+}
+
+fn desktop_dpi() -> u32 {
+    let dpi = desktop_host().map(|h| unsafe { GetDpiForWindow(h) }).unwrap_or(0);
+    if dpi > 0 { dpi } else { unsafe { GetDpiForSystem() } }
+}
+
+/// Metrics from the system. None = Explorer has no desktop view yet (icon size unknown);
+/// the caller keeps its previous/fallback metrics instead of inventing new ones.
+pub fn desktop_metrics() -> Option<DeskMetrics> {
     let mut raw_icon = 0i32;
     each_item(|view, _pidl, _path, _o| {
         if raw_icon == 0 {
@@ -263,6 +293,9 @@ pub fn desktop_metrics() -> (i32, i32, i32) {
             }
         }
     });
+    if raw_icon <= 0 {
+        return None;
+    }
     let mut lf = LOGFONTW::default();
     let ok = unsafe {
         SystemParametersInfoW(
@@ -273,23 +306,67 @@ pub fn desktop_metrics() -> (i32, i32, i32) {
         )
     }
     .is_ok();
+    let dpi = desktop_dpi();
+    let sys_dpi = unsafe { GetDpiForSystem() }.max(1);
+    // nominal icon size (48 = medium) is in 96-dpi logical px; the desktop renders it
+    // scaled by the desktop DPI (48 -> 72 at 144 dpi)
+    let icon = (raw_icon as f32 * dpi as f32 / 96.0).round() as i32;
+    // LOGFONT height is already in system-DPI px; rescale to the desktop DPI
     let raw_font = if ok { lf.lfHeight.abs() } else { 0 };
-    let weight = if ok && lf.lfWeight > 0 { lf.lfWeight } else { 400 };
-    let dpi = unsafe { GetDpiForSystem() } as f32;
-    // Explorer/LOGFONT may report logical (96dpi) or physical px depending on awareness;
-    // pick the candidate consistent with the physical grid spacing (112px cell here:
-    // icon ~0.64x spacing, title font ~0.16x spacing).
-    let sp = desktop_grid().map(|(s, _)| s.x).unwrap_or(112) as f32;
-    let pick = |raw: i32, want: f32, fallback: i32| -> i32 {
-        if raw <= 0 { return fallback; }
-        let a = raw as f32;
-        let b = raw as f32 * dpi / 96.0;
-        if (b - want).abs() < (a - want).abs() { b.round() as i32 } else { raw }
+    let font = if raw_font > 0 {
+        (raw_font as f32 * dpi as f32 / sys_dpi as f32).round() as i32
+    } else {
+        (12.0 * dpi as f32 / 96.0).round() as i32 // 9pt icon title at 96 dpi
     };
-    let icon = pick(raw_icon, sp * 0.64, 72);
-    let font = pick(raw_font, sp * 0.16, 18);
-    diag(&format!("metrics raw_icon={raw_icon} raw_font={raw_font} dpi={dpi} icon={icon} font={font} weight={weight}"));
-    (icon, font, weight)
+    let weight = if ok && lf.lfWeight > 0 { lf.lfWeight } else { 400 };
+    let family = {
+        let end = lf.lfFaceName.iter().position(|&c| c == 0).unwrap_or(lf.lfFaceName.len());
+        let name = String::from_utf16_lossy(&lf.lfFaceName[..end]);
+        if name.trim().is_empty() { "Segoe UI".to_string() } else { name }
+    };
+    // real line height of that font, measured by GDI (tmHeight + external leading),
+    // rescaled from system DPI to desktop DPI like the font size
+    let line = unsafe {
+        let mut measured = 0i32;
+        if ok {
+            let hfont = CreateFontIndirectW(&lf);
+            if !hfont.is_invalid() {
+                let dc = GetDC(None);
+                if !dc.is_invalid() {
+                    let old = SelectObject(dc, hfont.into());
+                    let mut tm = TEXTMETRICW::default();
+                    if GetTextMetricsW(dc, &mut tm).as_bool() {
+                        measured = tm.tmHeight + tm.tmExternalLeading;
+                    }
+                    SelectObject(dc, old);
+                    ReleaseDC(None, dc);
+                }
+                let _ = DeleteObject(hfont.into());
+            }
+        }
+        if measured > 0 {
+            (measured as f32 * dpi as f32 / sys_dpi as f32).round() as i32
+        } else {
+            font * 4 / 3
+        }
+    };
+    Some(DeskMetrics { icon, font, weight, family, line: line.max(font), dpi, raw_icon })
+}
+
+/// Fallback before Explorer's desktop view exists: medium icons + the system icon-title
+/// font size at the system DPI. Replaced by desktop_metrics() as soon as Explorer answers.
+pub fn fallback_metrics() -> DeskMetrics {
+    let dpi = desktop_dpi();
+    let font = (12.0 * dpi as f32 / 96.0).round() as i32;
+    DeskMetrics {
+        icon: (48.0 * dpi as f32 / 96.0).round() as i32,
+        font,
+        weight: 400,
+        family: "Segoe UI".to_string(),
+        line: font * 4 / 3,
+        dpi,
+        raw_icon: 48,
+    }
 }
 
 /// Move desktop icons to screen points. Returns how many were found and moved.
@@ -435,5 +512,20 @@ pub fn restore_folders(extra: &HashMap<PathBuf, POINT>) {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::label_strip;
+    // catches: label strip sized in logical px shrinking with tile zoom, clipping
+    // the second line of a wrapped name ("New folder" -> "New folde...")
+    #[test]
+    fn strip_holds_two_label_lines() {
+        let (gap, text_h, strip) = label_strip(18, 24); // 144-dpi desktop label font
+        assert!(text_h >= 2 * 24, "text box {text_h} < two lines");
+        assert_eq!(strip, gap + text_h + 4);
+        let (_, text_h, _) = label_strip(12, 16); // 96 dpi
+        assert!(text_h >= 2 * 16);
     }
 }

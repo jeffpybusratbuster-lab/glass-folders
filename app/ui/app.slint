@@ -1378,6 +1378,10 @@ export component Tile inherits Window {
     in property <length> icon-w: 56px; // desktop icon graphic size (logical), from Explorer
     in property <length> label-font: 14px; // desktop icon-title font size (logical), from system
     in property <int> label-weight: 400;
+    in property <string> label-family: "Segoe UI"; // desktop icon-title font face, from system
+    in property <length> label-gap: 3px; // glass bottom -> label text top (logical)
+    in property <length> label-text-h: 42px; // label text box: two full desktop label lines
+    in property <length> label-strip: 48px; // whole label strip below the glass
     in property <bool> drop-hot; // a shortcut dragged out of a folder window is over this tile
     callback open(); // any click on the tile only opens the panel; icons launch from inside it
     callback menu(); // right click: Open / Rename folder
@@ -1388,12 +1392,12 @@ export component Tile inherits Window {
     property <length> cell-h: 54px;
     property <length> pad-top: 9px;
     property <int> cols: max(1, floor((root.width - 12px + 1px) / 54px));
-    property <int> rows: max(1, floor((root.height - (named ? 38.5px : 12px) + 1px) / cell-h));
+    property <int> rows: max(1, floor((root.height - (named ? label-strip + 2.5px : 12px) + 1px) / cell-h));
     property <length> glass-w: cols <= 1 ? min(root.width, icon-w) : root.width - 12px;
     property <length> glass-x: (root.width - glass-w) / 2;
     property <length> grid-x: glass-x + (glass-w - cols * 54px + 12px) / 2;
     // name label sits BELOW the glass tile, like a desktop icon label
-    property <length> glass-h: named ? root.height - 36px : root.height;
+    property <length> glass-h: named ? root.height - label-strip : root.height;
 
     // explicit x/y: Slint centers children without a position, which left white
     // bands above/below the glass when glass-h became shorter than the window
@@ -1436,11 +1440,11 @@ export component Tile inherits Window {
     // label shadow copy, then the label: white on wallpaper, readable anywhere
     if named: Text {
         x: 1px;
-        y: glass-h + 4px;
+        y: glass-h + label-gap + 1px;
         width: parent.width;
-        height: 33px;
+        height: label-text-h;
         text: name;
-        font-family: "Segoe UI";
+        font-family: label-family;
         font-size: label-font;
         font-weight: label-weight;
         wrap: word-wrap;
@@ -1450,11 +1454,11 @@ export component Tile inherits Window {
     }
     if named: Text {
         x: 0px;
-        y: glass-h + 3px;
+        y: glass-h + label-gap;
         width: parent.width;
-        height: 33px;
+        height: label-text-h;
         text: name;
-        font-family: "Segoe UI";
+        font-family: label-family;
         font-size: label-font;
         font-weight: label-weight;
         wrap: word-wrap;
