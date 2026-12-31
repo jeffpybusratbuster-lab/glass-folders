@@ -23,16 +23,20 @@ component WBtn inherits Rectangle {
     in property <length> glyph-size: 11px;
     in property <bool> danger;
     in property <bool> dark;
-    in property <color> glyph-color: dark ? #ffffff : #1b1b1b;
+    // fixed dark chip + white glyph: readable on a light note, a dark note,
+    // and over a photo alike (theme-based glyph alone vanished on white notes)
+    in property <color> glyph-color: #ffffff;
     callback clicked;
     width: 28px;
     height: 28px;
     border-radius: 6px;
+    border-width: 1px;
+    border-color: #ffffff40;
     background: ta.pressed
-        ? (danger ? #c42b1ce0 : (dark ? #ffffff18 : #00000012))
+        ? (danger ? #c42b1ce0 : #202020f2)
         : ta.has-hover
-            ? (danger ? #c42b1c : (dark ? #ffffff20 : #00000010))
-            : transparent;
+            ? (danger ? #c42b1c : #202020e0)
+            : #202020b8;
     Text {
         text: glyph;
         font-family: "Segoe Fluent Icons";
@@ -72,7 +76,7 @@ export component PhotoWidget inherits Window {
 
     property <float> matte: glass == 0 ? 0.48 : glass == 1 ? 0.34 : glass == 2 ? 0.20 : glass == 3 ? 0.08 : 0.0;
     property <color> fg: dark ? #ffffff : #1b1b1b;
-    property <color> accent: dark ? #60cdff : #005fb8;
+    property <color> accent: #60cdff; // light blue: also used for glyphs on the dark WBtn chip
 
     public function focus-keys() {
         fs.focus();
@@ -305,7 +309,7 @@ export component NoteWidget inherits Window {
 
     property <float> matte: glass == 0 ? 0.48 : glass == 1 ? 0.34 : glass == 2 ? 0.20 : glass == 3 ? 0.08 : 0.0;
     property <color> fg: dark ? #ffffff : #1b1b1b;
-    property <color> accent: dark ? #60cdff : #005fb8;
+    property <color> accent: #60cdff; // light blue: also used for glyphs on the dark WBtn chip
 
     public function focus-editor() {
         ed.focus();
