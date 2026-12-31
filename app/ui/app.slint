@@ -1373,7 +1373,6 @@ export component Tile inherits Window {
     in property <int> total; // all items in the folder (icons holds at most 24)
     in property <bool> dark; // set from Rust (Windows app theme)
     in property <image> backdrop; // fallback only (GF_FAKE_GLASS): frosted wallpaper copy
-    in property <image> label-backdrop; // Win10: plain wallpaper copy under the name label (alpha renders white there)
     in property <int> glass: 2; // 0 dense .. 4 clear, same as Panel
     in property <bool> named: true; // name strip under icons; off = square cells, even edges
     in property <bool> drop-hot; // a shortcut dragged out of a folder window is over this tile
@@ -1407,15 +1406,6 @@ export component Tile inherits Window {
             height: parent.height;
             image-fit: fill;
         }
-    }
-    // label strip: wallpaper copy so the label sits on the wallpaper, not on white
-    if named: Image {
-        x: 0px;
-        y: glass-h;
-        source: label-backdrop;
-        width: parent.width;
-        height: parent.height - glass-h;
-        image-fit: fill;
     }
     // matte layer over system acrylic (as Panel)
     Rectangle {

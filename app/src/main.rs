@@ -1356,7 +1356,9 @@ fn add_tile(
         });
     }
     if let Some(h) = plat::hwnd_of(t.window()) {
-        win::glass(h, dark);
+        if !win::fake_glass() {
+            win::glass(h, dark); // Win10 tile is layered instead (plat::set_kind)
+        }
     }
     let s = t.window().scale_factor();
     let (side_w, side_h) = plat::snap_size(0, 0, s); // min tile = 1x1 cell, one desktop icon
@@ -2170,20 +2172,14 @@ fn reblur(t: &Tile, dark: bool, glass: i32, blur: i32) {
     }
     let p = t.window().position();
     let sz = t.window().size();
-    // glass covers only the tile box; the name label below it gets a plain
-    // wallpaper copy (a transparent strip renders white on Windows 10)
+    // glass covers only the tile box; the name label below it is truly transparent
+    // (layered tile window, per-pixel alpha — no wallpaper strip under the label)
     let named = g().set.borrow().tnames;
     let label_h = if named { (24.0 * t.window().scale_factor()).round() as i32 } else { 0 };
     let glass_bottom = p.y + sz.height as i32 - label_h;
     let r = RECT { left: p.x, top: p.y, right: p.x + sz.width as i32, bottom: glass_bottom };
     if let Some(img) = win::wallpaper_blur(r, dark, glass, blur) {
         t.set_backdrop(img);
-    }
-    if named {
-        let lr = RECT { left: p.x, top: glass_bottom, right: p.x + sz.width as i32, bottom: p.y + sz.height as i32 };
-        if let Some(img) = win::wallpaper_plain(lr) {
-            t.set_label_backdrop(img);
-        }
     }
 }
 

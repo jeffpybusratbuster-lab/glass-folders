@@ -4,6 +4,10 @@
 // Why: Slint winit+software path presents via softbuffer -> no per-pixel alpha -> glass hidden.
 // Here: SoftwareRenderer -> premultiplied BGRA DIB section -> BitBlt into a window whose DWM
 // frame is extended into the whole client area, so alpha is honored and the backdrop shows.
+// Exception, tiles on the fake-glass (Windows 10) path: DWM there renders alpha 0 as solid
+// white (the name label below the glass got a pasted strip), so those tiles are layered
+// windows presented with UpdateLayeredWindow (ULW_ALPHA) instead — per-pixel alpha for real,
+// label area transparent except the text. Panel/widget/Win11 keep the DWM path.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -19,7 +23,7 @@ use slint::platform::{
 };
 use slint::{EventLoopError, LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize, PlatformError};
 use windows::core::{w, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -227,6 +231,10 @@ pub struct GfWindow {
     drop_reg: Cell<DropMode>,
     /// Coalesces bursts of WM_WINDOWPOSCHANGING into at most one queued WM_TILES_DOWN per window.
     tiles_down_queued: Cell<bool>,
+    /// Tile on fake-glass path: WS_EX_LAYERED + UpdateLayeredWindow presentation.
+    layered: Cell<bool>,
+    /// Coalesces WM_LAYERED_REDRAW posts.
+    redraw_queued: Cell<bool>,
 }
 
 impl Drop for GfWindow {
@@ -581,8 +589,15 @@ pub fn set_kind(window: &slint::Window, kind: Kind) {
         attach_desktop_owner(hwnd, kind == Kind::Tile || g.pinned.get());
         unsafe {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let n = if !plat_widgets::takes_focus(kind) || offscreen() { ex | WS_EX_NOACTIVATE.0 as isize } else { ex & !(WS_EX_NOACTIVATE.0 as isize) };
+            let mut n = if !plat_widgets::takes_focus(kind) || offscreen() { ex | WS_EX_NOACTIVATE.0 as isize } else { ex & !(WS_EX_NOACTIVATE.0 as isize) };
+            // fake-glass tile: layered window, presented per-pixel (see header)
+            let layered = kind == Kind::Tile && crate::win::fake_glass() && !offscreen();
+            g.layered.set(layered);
+            n = if layered { n | WS_EX_LAYERED.0 as isize } else { n & !(WS_EX_LAYERED.0 as isize) };
             SetWindowLongPtrW(hwnd, GWL_EXSTYLE, n);
+            if (ex ^ n) & WS_EX_LAYERED.0 as isize != 0 {
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
             if kind == Kind::Hint {
                 // Hint: plain popup. A thick frame makes Windows keep the window >= ~39px tall whatever
                 // WM_GETMINMAXINFO says -> the 28px label got a second, empty glass strip under it.
@@ -1259,6 +1274,8 @@ impl GfWindow {
             on_drop: RefCell::new(None),
             drop_reg: Cell::new(DropMode::None),
             tiles_down_queued: Cell::new(false),
+            layered: Cell::new(false),
+            redraw_queued: Cell::new(false),
         });
         WINDOWS.with(|m| m.borrow_mut().insert(hwnd.0 as isize, Rc::downgrade(&me)));
         ALL.with(|v| v.borrow_mut().push(Rc::downgrade(&me)));
@@ -1346,6 +1363,9 @@ impl GfWindow {
                 let _ = SetWindowPos(g.hwnd.get(), None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             }
             g.resize_physical(w as u32, h as u32);
+            if g.layered.get() {
+                unsafe { g.present_layered() }; // moved even when size already matched
+            }
             if k >= 1.0 {
                 // stop: drop the timer later (we are inside its callback)
                 if let Some(t) = g.glide.borrow_mut().take() {
@@ -1407,7 +1427,11 @@ impl GfWindow {
     fn in_grip(&self, p: LogicalPosition) -> bool {
         let s = self.scale.get();
         let PhysicalSize { width: w, height: h } = self.size.get();
-        p.x > w as f32 / s - GRIP && p.y > h as f32 / s - GRIP
+        // layered tile: the label strip below the glass is alpha 0 = click-through, so the
+        // resize grip sits at the glass box's own bottom-right corner instead
+        let label = if self.layered.get() && TILE_NAMED.with(|v| v.get()) { 24.0 } else { 0.0 };
+        let bottom = h as f32 / s - label;
+        p.x > w as f32 / s - GRIP && p.y > bottom - GRIP && p.y <= bottom
     }
 
     /// Tile drag step. Returns true while a real drag (not a click) is going on.
@@ -1461,6 +1485,9 @@ impl GfWindow {
                     0,
                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
                 );
+                if self.layered.get() {
+                    self.present_layered();
+                }
             }
         }
         true
@@ -1478,7 +1505,12 @@ impl GfWindow {
         }
         let s = self.scale.get();
         self.window.dispatch_event(WindowEvent::Resized { size: LogicalSize::new(w as f32 / s, h as f32 / s) });
-        self.request_redraw();
+        if self.layered.get() {
+            // present the new size now: a stale DIB would resize the window back
+            self.paint_layered();
+        } else {
+            self.request_redraw();
+        }
     }
 
     /// Render Slint scene into the DIB (created/resized as needed). Returns false if no DIB.
@@ -1508,10 +1540,12 @@ impl GfWindow {
         true
     }
 
-    /// WM_PAINT + BitBlt. Panel: DWM reads alpha via the hidden extended frame.
-    /// Tile: content is opaque (own blurred wallpaper), DWM rounds the corners.
     /// Copy the rendered DIB to the window now (shown part only while animating).
     unsafe fn blit(&self) {
+        if self.layered.get() {
+            self.present_layered();
+            return;
+        }
         let hwnd = self.hwnd.get();
         let hdc = GetDC(Some(hwnd));
         self.blit_to(hdc);
@@ -1519,11 +1553,55 @@ impl GfWindow {
     }
 
     /// Rendered frame -> window DC: the scaled animation frame while zoomed, else the content.
+    /// Layered tile: UpdateLayeredWindow with per-pixel alpha instead of BitBlt.
     unsafe fn blit_to(&self, hdc: HDC) {
+        if self.layered.get() {
+            self.present_layered();
+            return;
+        }
         let zoomed = self.zview.get().is_some();
         let src = if zoomed { self.zdib.borrow() } else { self.dib.borrow() };
         if let Some(d) = src.as_ref() {
             let _ = BitBlt(hdc, 0, 0, d.w as i32, d.h as i32, Some(d.dc), 0, 0, SRCCOPY);
+        }
+    }
+
+    /// Layered tile presentation: premultiplied BGRA DIB -> UpdateLayeredWindow
+    /// (ULW_ALPHA + AC_SRC_ALPHA), at the window's current position, DIB size.
+    unsafe fn present_layered(&self) {
+        let zoomed = self.zview.get().is_some();
+        let src = if zoomed { self.zdib.borrow() } else { self.dib.borrow() };
+        let Some(d) = src.as_ref() else { return };
+        let hwnd = self.hwnd.get();
+        let mut r = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut r);
+        let dst = POINT { x: r.left, y: r.top };
+        let size = SIZE { cx: d.w as i32, cy: d.h as i32 };
+        let from = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+        let screen = GetDC(None);
+        let _ = UpdateLayeredWindow(
+            hwnd,
+            Some(screen),
+            Some(&dst),
+            Some(&size),
+            Some(d.dc),
+            Some(&from),
+            windows::Win32::Foundation::COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        );
+        let _ = ReleaseDC(None, screen);
+    }
+
+    /// Layered tile: render + present in one go (no WM_PAINT cycle for layered windows).
+    fn paint_layered(&self) {
+        unsafe {
+            let screen = GetDC(None);
+            if self.draw(screen) {
+                self.present_layered();
+            }
+            let _ = ReleaseDC(None, screen);
         }
     }
 
@@ -1604,6 +1682,9 @@ impl WindowAdapter for GfWindow {
                     return Ok(());
                 }
                 let tile = self.kind.get() == Kind::Tile || self.pinned.get();
+                if self.layered.get() {
+                    self.paint_layered(); // first frame ready before the tile appears
+                }
                 if !tile {
                     // look active from the first frame: real activation lands a few frames later, until then
                     // DWM drew the inactive flat grey instead of acrylic (grey flash at the start of open)
@@ -1644,6 +1725,9 @@ impl WindowAdapter for GfWindow {
         let p = position.to_physical(self.scale.get());
         unsafe {
             let _ = SetWindowPos(self.hwnd.get(), None, p.x, p.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            if self.layered.get() {
+                self.present_layered();
+            }
         }
     }
     fn set_size(&self, size: slint::WindowSize) {
@@ -1653,6 +1737,16 @@ impl WindowAdapter for GfWindow {
     fn request_redraw(&self) {
         if self.zview.get().is_some() {
             self.zoom_snap.borrow_mut().mark_dirty();
+        }
+        if self.layered.get() {
+            // layered windows get no WM_PAINT for InvalidateRect: queue our own redraw
+            if !self.redraw_queued.replace(true) {
+                let ok = unsafe { PostMessageW(Some(self.hwnd.get()), WM_LAYERED_REDRAW, WPARAM(0), LPARAM(0)) }.is_ok();
+                if !ok {
+                    self.redraw_queued.set(false);
+                }
+            }
+            return;
         }
         unsafe {
             let _ = InvalidateRect(Some(self.hwnd.get()), None, false);
@@ -1675,6 +1769,7 @@ impl WindowAdapter for GfWindow {
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const WM_TILES_DOWN: u32 = WM_APP + 7; // put tiles under pinned panels
+const WM_LAYERED_REDRAW: u32 = WM_APP + 8; // layered tile: render + UpdateLayeredWindow
 const CLASS: PCWSTR = w!("GlassFoldersWnd");
 
 fn create_hwnd() -> Result<HWND, PlatformError> {
@@ -1745,6 +1840,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     match msg {
         WM_PAINT => {
             g.paint();
+            return LRESULT(0);
+        }
+        WM_LAYERED_REDRAW => {
+            g.redraw_queued.set(false);
+            g.paint_layered();
             return LRESULT(0);
         }
         WM_ERASEBKGND => return LRESULT(1),
