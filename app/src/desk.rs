@@ -210,6 +210,16 @@ pub fn hide_folder(dir: &Path, home: POINT) {
     HOME.with(|h| h.borrow_mut().insert(dir.to_path_buf(), home));
 }
 
+/// Folder renamed by us: its saved icon spot follows the new path.
+pub fn rename_folder(old: &Path, new: &Path) {
+    HOME.with(|h| {
+        let mut h = h.borrow_mut();
+        if let Some(home) = h.remove(old) {
+            h.insert(new.to_path_buf(), home);
+        }
+    });
+}
+
 /// Folder no longer ours (tile gone, folder deleted / moved away): visible again if it still exists.
 pub fn forget_folder(dir: &Path) {
     let was = HOME.with(|h| h.borrow_mut().remove(dir));

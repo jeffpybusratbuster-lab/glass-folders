@@ -409,6 +409,15 @@ fn make_panel() -> Result<(Panel, Shared), slint::PlatformError> {
     }
     panel.on_set_opt(move |key, v| set_opt(key.as_str(), v));
     {
+        let a = app.clone();
+        panel.on_rename_folder(move || {
+            if let Some(dir) = a.borrow().folder.as_ref().map(|f| f.dir.clone()) {
+                g().modal.set(true);
+                slint::Timer::single_shot(Duration::ZERO, move || ask_rename_folder(dir));
+            }
+        });
+    }
+    {
         let (a, p) = (app.clone(), panel.as_weak());
         panel.on_search(move |q| {
             if let Some(p) = p.upgrade() {
@@ -1046,11 +1055,7 @@ fn ask_rename_folder(dir: PathBuf) {
             g().modal.set(false);
             if ok {
                 match shell::rename_folder(&dir, &typed) {
-                    Some(np) if np != dir => {
-                        if let Some(desktop) = dir.parent() {
-                            sync_desktop(desktop);
-                        }
-                    }
+                    Some(np) if np != dir => rekey_folder(&dir, &np),
                     Some(_) => {}
                     None => {
                         let en = g().set.borrow().en();
@@ -1070,6 +1075,38 @@ fn ask_rename_folder(dir: PathBuf) {
     let _ = ask.show();
     plat::activate(ask.window());
     ask.invoke_start();
+}
+
+/// Folder renamed on disk: tile, open panels, caches and saved icon spot
+/// follow the new path in place (no tile rebuild, panel stays open).
+fn rekey_folder(old: &Path, new: &Path) {
+    let name = model::name_of(new);
+    for (d, t) in g().tiles.borrow_mut().iter_mut() {
+        if d == old {
+            *d = new.to_path_buf();
+            t.set_name(name.clone().into());
+        }
+    }
+    if let Some(items) = g().tile_items.borrow_mut().remove(old) {
+        g().tile_items.borrow_mut().insert(new.to_path_buf(), items);
+    }
+    if let Some(wait) = g().tile_wait.borrow_mut().remove(old) {
+        g().tile_wait.borrow_mut().insert(new.to_path_buf(), wait);
+    }
+    desk::rename_folder(old, new);
+    {
+        let mut s = g().set.borrow_mut();
+        if let Some(home) = s.homes.remove(&*old.to_string_lossy()) {
+            s.homes.insert(new.to_string_lossy().into_owned(), home);
+            model::save_settings(&s);
+        }
+    }
+    for (p, a) in all_panels() {
+        if a.borrow().folder.as_ref().is_some_and(|f| f.dir == old) {
+            a.borrow_mut().folder = Some(model::scan(new));
+            render(&p, &a);
+        }
+    }
 }
 
 /// Folder icons back to their spots; nothing left to restore next start.
