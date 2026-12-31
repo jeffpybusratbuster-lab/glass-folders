@@ -274,7 +274,8 @@ pub const GRIP: f32 = 16.0;
 pub const CELL_W: f32 = 54.0;
 pub const CELL_H: f32 = 54.0; // square cells: 1x1 glass box matches a desktop app icon
 const PAD_W: f32 = 12.0; // tile width  = cols * CELL_W + PAD_W
-const PAD_H: f32 = 36.0; // tile height = rows * CELL_H + PAD_H (12 pad + 24 name label below glass)
+const PAD_H: f32 = 38.5; // tile height = rows * CELL_H + PAD_H (glass + name label below)
+pub const LABEL_H: f32 = 36.0; // name label strip below glass, logical px (2 desktop label lines)
 const MIN_CELLS: i32 = 1; // one cell = one desktop icon
 
 /// Tile row pitch + vertical padding: with name label below glass (54, 36), or without (54, 12).
@@ -285,6 +286,16 @@ fn tile_v() -> (f32, f32) {
 /// Tile size in cells (cols, rows) for a size in physical px, min 1x1.
 pub fn tile_cells(w: i32, h: i32, s: f32) -> (i32, i32) {
     let (ch, ph) = tile_v();
+    // 1x1 tile window is one desktop cell wide / icon+label tall (see tile_size)
+    if let Some((sp, _)) = desk_grid() {
+        let (icon, _, _) = desk_metrics();
+        let named = TILE_NAMED.with(|v| v.get());
+        let one_w = if named { sp.x } else { icon };
+        let one_h = icon + if named { label_h_px(s) } else { 0 };
+        if w <= one_w * 7 / 5 && h <= one_h * 7 / 5 {
+            return (1, 1);
+        }
+    }
     let cols = (((w as f32 / s - PAD_W) / CELL_W).round() as i32).max(MIN_CELLS);
     let rows = (((h as f32 / s - ph) / ch).round() as i32).max(MIN_CELLS);
     (cols, rows)
@@ -292,6 +303,15 @@ pub fn tile_cells(w: i32, h: i32, s: f32) -> (i32, i32) {
 
 /// Physical px size of a tile of cols x rows cells.
 pub fn tile_size(cols: i32, rows: i32, s: f32) -> (i32, i32) {
+    // 1x1 = one desktop icon: window one grid cell wide (label gets the full cell
+    // width like a desktop label), glass box = icon graphic size, label below it.
+    if cols <= 1 && rows <= 1 {
+        if let Some((sp, _)) = desk_grid() {
+            let (icon, _, _) = desk_metrics();
+            let named = TILE_NAMED.with(|v| v.get());
+            return if named { (sp.x, icon + label_h_px(s)) } else { (icon, icon) };
+        }
+    }
     let (ch, ph) = tile_v();
     (((cols as f32 * CELL_W + PAD_W) * s).round() as i32, ((rows as f32 * ch + ph) * s).round() as i32)
 }
@@ -330,6 +350,21 @@ fn desk_grid() -> Option<(POINT, POINT)> {
     Some(g)
 }
 
+thread_local! {
+    static DESK_METRICS: Cell<Option<(i32, i32, i32)>> = const { Cell::new(None) };
+}
+
+/// (icon graphic px, label font px, label weight) physical, from Explorer/system.
+pub fn desk_metrics() -> (i32, i32, i32) {
+    if let Some(m) = DESK_METRICS.with(|c| c.get()) { return m; }
+    let m = crate::desk::desktop_metrics();
+    DESK_METRICS.with(|c| c.set(Some(m)));
+    m
+}
+
+/// Label strip height, physical px.
+pub fn label_h_px(s: f32) -> i32 { (LABEL_H * s).round() as i32 }
+
 /// Grid step (physical px) tiles move by when looking for a free spot.
 pub fn grid_pitch(s: f32) -> (i32, i32) {
     match desk_grid() {
@@ -343,12 +378,10 @@ pub fn grid_pitch(s: f32) -> (i32, i32) {
 /// to the tile's own cell pitch from the work-area corner when Explorer has no view yet.
 pub fn snap_pos(x: i32, y: i32, s: f32) -> (i32, i32) {
     if let Some((sp, origin)) = desk_grid() {
-        let (tw, th) = snap_size(0, 0, s); // 1x1 tile = one desktop icon
+        let (tw, _th) = snap_size(0, 0, s); // 1x1 tile window = one desktop cell wide
+        // window left = cell left (named) so glass/label centers match the icon's;
+        // unnamed window is icon-wide and centers in the cell. Top = icon top.
         let off_x = ((sp.x - tw) / 2).max(0);
-        // align the glass top with the icon top, do not center tile+label in the tall
-        // desktop cell (spacing_y includes two label lines): centering sank the tile
-        // ~23px below the icon row on the user's 112x162 grid (diag.log 2026-12-31)
-        let _ = th;
         let off_y = 0;
         return (snap_axis(x, origin.x, sp.x, off_x), snap_axis(y, origin.y, sp.y, off_y));
     }
@@ -1486,7 +1519,7 @@ impl GfWindow {
         let PhysicalSize { width: w, height: h } = self.size.get();
         // layered tile: the label strip below the glass is alpha 0 = click-through, so the
         // resize grip sits at the glass box's own bottom-right corner instead
-        let label = if self.layered.get() && TILE_NAMED.with(|v| v.get()) { 24.0 } else { 0.0 };
+        let label = if self.layered.get() && TILE_NAMED.with(|v| v.get()) { LABEL_H } else { 0.0 };
         let bottom = h as f32 / s - label;
         p.x > w as f32 / s - GRIP && p.y > bottom - GRIP && p.y <= bottom
     }

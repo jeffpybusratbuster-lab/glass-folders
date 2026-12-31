@@ -1253,6 +1253,7 @@ pub(crate) fn set_opt(key: &str, v: i32) {
                 let Some(r) = plat::rect_of(t.window()) else { continue };
                 let (c, rows) = plat::tile_cells(r.right - r.left, r.bottom - r.top, t.window().scale_factor());
                 plat::set_zoom(t.window(), z);
+                push_tile_metrics(t);
                 let (w, h) = plat::tile_size(c, rows, t.window().scale_factor());
                 t.window().set_size(PhysicalSize::new(w as u32, h as u32));
                 let mut cfg = model::load_cfg(d);
@@ -1326,6 +1327,15 @@ fn make_tiles(desktop: &Path, killed: &HashMap<PathBuf, POINT>) -> Result<HashMa
     Ok(native)
 }
 
+/// Push Explorer's icon size + icon-title font into a tile (logical px for Slint).
+fn push_tile_metrics(t: &Tile) {
+    let s = t.window().scale_factor();
+    let (icon, font, weight) = plat::desk_metrics();
+    t.set_icon_w(icon as f32 / s);
+    t.set_label_font(font as f32 / s);
+    t.set_label_weight(weight);
+}
+
 /// One desktop tile for folder `f` (wired, placed, shown unless pinned), pushed to g().tiles.
 /// Place: dev row; saved rect; else near the folder icon (`native`) / right column, never over `taken`.
 fn add_tile(
@@ -1347,6 +1357,7 @@ fn add_tile(
     t.set_dark(dark);
     t.set_name(f.name.clone().into());
     t.set_named(named);
+    push_tile_metrics(&t);
     let (c, on) = model::tint(&f.tint());
     t.set_tint(c);
     t.set_colored(on);
@@ -2227,9 +2238,13 @@ fn reblur(t: &Tile, dark: bool, glass: i32, blur: i32) {
     // glass covers only the tile box; the name label below it is truly transparent
     // (layered tile window, per-pixel alpha — no wallpaper strip under the label)
     let named = g().set.borrow().tnames;
-    let label_h = if named { (24.0 * t.window().scale_factor()).round() as i32 } else { 0 };
+    let s = t.window().scale_factor();
+    let label_h = if named { plat::label_h_px(s) } else { 0 };
     let glass_bottom = p.y + sz.height as i32 - label_h;
-    let r = RECT { left: p.x, top: p.y, right: p.x + sz.width as i32, bottom: glass_bottom };
+    // 1x1 glass box is icon-sized, centered in the cell-wide window: crop backdrop to it
+    let (icon, _, _) = plat::desk_metrics();
+    let inset = if (sz.width as i32) <= icon * 8 / 5 { ((sz.width as i32 - icon) / 2).max(0) } else { (6.0 * s).round() as i32 };
+    let r = RECT { left: p.x + inset, top: p.y, right: p.x + sz.width as i32 - inset, bottom: glass_bottom };
     if let Some(img) = win::wallpaper_blur(r, dark, glass, blur) {
         t.set_backdrop(img);
     }

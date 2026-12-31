@@ -21,6 +21,8 @@ use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::BOOL;
+use windows::Win32::Graphics::Gdi::LOGFONTW;
+use windows::Win32::UI::HiDpi::GetDpiForSystem;
 
 const HIDDEN: u32 = 0x2; // FILE_ATTRIBUTE_HIDDEN
 const SYSTEM: u32 = 0x4; // FILE_ATTRIBUTE_SYSTEM: Hidden+System = "super-hidden", Explorer keeps
@@ -243,6 +245,51 @@ pub fn desktop_grid() -> Option<(POINT, POINT)> {
     let xs: Vec<i32> = spots.iter().map(|p| p.x).collect();
     let ys: Vec<i32> = spots.iter().map(|p| p.y).collect();
     Some((spacing, POINT { x: residue(&xs, spacing.x), y: residue(&ys, spacing.y) }))
+}
+
+/// Desktop icon metrics in physical px: icon graphic size + icon-title font size/weight,
+/// read from Explorer (IFolderView2) and the system icon-title LOGFONT, so a 1x1 tile's
+/// glass box and name label match the neighbouring desktop icons exactly.
+pub fn desktop_metrics() -> (i32, i32, i32) {
+    let mut raw_icon = 0i32;
+    each_item(|view, _pidl, _path, _o| {
+        if raw_icon == 0 {
+            if let Ok(v2) = view.cast::<IFolderView2>() {
+                let mut mode = FOLDERVIEWMODE::default();
+                let mut size = 0i32;
+                if unsafe { v2.GetViewModeAndIconSize(&mut mode, &mut size) }.is_ok() {
+                    raw_icon = size;
+                }
+            }
+        }
+    });
+    let mut lf = LOGFONTW::default();
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETICONTITLELOGFONT,
+            std::mem::size_of::<LOGFONTW>() as u32,
+            Some(&mut lf as *mut _ as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok();
+    let raw_font = if ok { lf.lfHeight.abs() } else { 0 };
+    let weight = if ok && lf.lfWeight > 0 { lf.lfWeight } else { 400 };
+    let dpi = unsafe { GetDpiForSystem() } as f32;
+    // Explorer/LOGFONT may report logical (96dpi) or physical px depending on awareness;
+    // pick the candidate consistent with the physical grid spacing (112px cell here:
+    // icon ~0.64x spacing, title font ~0.16x spacing).
+    let sp = desktop_grid().map(|(s, _)| s.x).unwrap_or(112) as f32;
+    let pick = |raw: i32, want: f32, fallback: i32| -> i32 {
+        if raw <= 0 { return fallback; }
+        let a = raw as f32;
+        let b = raw as f32 * dpi / 96.0;
+        if (b - want).abs() < (a - want).abs() { b.round() as i32 } else { raw }
+    };
+    let icon = pick(raw_icon, sp * 0.64, 72);
+    let font = pick(raw_font, sp * 0.16, 18);
+    diag(&format!("metrics raw_icon={raw_icon} raw_font={raw_font} dpi={dpi} icon={icon} font={font} weight={weight}"));
+    (icon, font, weight)
 }
 
 /// Move desktop icons to screen points. Returns how many were found and moved.

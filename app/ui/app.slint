@@ -1375,6 +1375,9 @@ export component Tile inherits Window {
     in property <image> backdrop; // fallback only (GF_FAKE_GLASS): frosted wallpaper copy
     in property <int> glass: 2; // 0 dense .. 4 clear, same as Panel
     in property <bool> named: true; // name strip under icons; off = square cells, even edges
+    in property <length> icon-w: 56px; // desktop icon graphic size (logical), from Explorer
+    in property <length> label-font: 14px; // desktop icon-title font size (logical), from system
+    in property <int> label-weight: 400;
     in property <bool> drop-hot; // a shortcut dragged out of a folder window is over this tile
     callback open(); // any click on the tile only opens the panel; icons launch from inside it
     callback menu(); // right click: Open / Rename folder
@@ -1385,17 +1388,19 @@ export component Tile inherits Window {
     property <length> cell-h: 54px;
     property <length> pad-top: 9px;
     property <int> cols: max(1, floor((root.width - 12px + 1px) / 54px));
-    property <int> rows: max(1, floor((root.height - (named ? 36px : 12px) + 1px) / cell-h));
-    property <length> grid-x: (root.width - cols * 54px + 12px) / 2;
+    property <int> rows: max(1, floor((root.height - (named ? 38.5px : 12px) + 1px) / cell-h));
+    property <length> glass-w: cols <= 1 ? min(root.width, icon-w) : root.width - 12px;
+    property <length> glass-x: (root.width - glass-w) / 2;
+    property <length> grid-x: glass-x + (glass-w - cols * 54px + 12px) / 2;
     // name label sits BELOW the glass tile, like a desktop icon label
-    property <length> glass-h: named ? root.height - 24px : root.height;
+    property <length> glass-h: named ? root.height - 36px : root.height;
 
     // explicit x/y: Slint centers children without a position, which left white
     // bands above/below the glass when glass-h became shorter than the window
     Rectangle {
-        x: 0px;
+        x: glass-x;
         y: 0px;
-        width: parent.width;
+        width: glass-w;
         height: glass-h;
         border-radius: 14px;
         clip: true;
@@ -1410,17 +1415,17 @@ export component Tile inherits Window {
     }
     // matte layer over system acrylic (as Panel)
     Rectangle {
-        x: 0px;
+        x: glass-x;
         y: 0px;
-        width: parent.width;
+        width: glass-w;
         height: glass-h;
         border-radius: 14px;
         background: (dark ? #202020 : #f3f3f3).with-alpha(glass == 0 ? 0.48 : glass == 1 ? 0.34 : glass == 2 ? 0.20 : glass == 3 ? 0.08 : 0.0);
     }
     Rectangle {
-        x: 0px;
+        x: glass-x;
         y: 0px;
-        width: parent.width;
+        width: glass-w;
         height: glass-h;
         background: drop-hot ? (dark ? #ffffff2c : #ffffff70) : colored ? tint.with-alpha(ta.has-hover ? 0.22 : 0.12) : (ta.has-hover ? (dark ? #ffffff14 : #ffffff40) : transparent);
         animate background, border-color { duration: 150ms; }
@@ -1430,23 +1435,29 @@ export component Tile inherits Window {
     }
     // label shadow copy, then the label: white on wallpaper, readable anywhere
     if named: Text {
-        x: 2px;
-        y: glass-h + 7px;
-        width: parent.width - 4px;
-        height: 16px;
+        x: 1px;
+        y: glass-h + 4px;
+        width: parent.width;
+        height: 33px;
         text: name;
-        font-size: 11px;
+        font-family: "Segoe UI";
+        font-size: label-font;
+        font-weight: label-weight;
+        wrap: word-wrap;
         overflow: elide;
         horizontal-alignment: center;
         color: #000000c0;
     }
     if named: Text {
-        x: 1px;
-        y: glass-h + 6px;
-        width: parent.width - 2px;
-        height: 16px;
+        x: 0px;
+        y: glass-h + 3px;
+        width: parent.width;
+        height: 33px;
         text: name;
-        font-size: 11px;
+        font-family: "Segoe UI";
+        font-size: label-font;
+        font-weight: label-weight;
+        wrap: word-wrap;
         overflow: elide;
         horizontal-alignment: center;
         color: #ffffff;
@@ -1461,10 +1472,10 @@ export component Tile inherits Window {
     property <int> mini-rows: rows * (total <= 4 ? 2 : 3);
     property <int> mini-cap: mini-cols * mini-rows;
     property <bool> mini-over: total > mini-cap;
-    property <length> mini-cell: min(cols * 54px / mini-cols, rows * cell-h / mini-rows);
+    property <length> mini-cell: min(glass-w / mini-cols, glass-h / mini-rows);
     property <length> mini-cell-w: mini-cell;
     property <length> mini-cell-h: mini-cell;
-    property <length> mini-x: (root.width - mini-cols * mini-cell) / 2;
+    property <length> mini-x: glass-x + (glass-w - mini-cols * mini-cell) / 2;
     property <length> mini-y: (glass-h - mini-rows * mini-cell) / 2;
     ta := TouchArea {
         property <bool> right-down;
@@ -1554,7 +1565,7 @@ export component Tile inherits Window {
     }
     // resize grip hint (bottom-right, see plat::GRIP)
     if ta.has-hover: Rectangle {
-        x: parent.width - 10px;
+        x: glass-x + glass-w - 10px;
         y: glass-h - 10px;
         width: 5px;
         height: 5px;
