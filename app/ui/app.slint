@@ -1406,13 +1406,23 @@ export component Tile inherits Window {
         horizontal-alignment: center;
         color: dark ? #ffffff : #1b1b1b;
     }
-    // cells: icon click = launch; empty space / name / "more" cell = open folder
+    // cells: any click opens the panel; shortcuts launch only from inside it
     property <int> cap: cols * rows;
     property <bool> over: total > cap; // last cell becomes "+N" -> panel
+    // phone-style preview: a tiny tile (1x1 / 1x2 / 2x1) shows a mini grid of its
+    // contents instead of just "+N" (2x2 mini icons up to 4 items, else 3x3)
+    property <bool> mini: cap <= 2 && total > cap;
+    property <int> mini-cols: cols * (total <= 4 ? 2 : 3);
+    property <int> mini-rows: rows * (total <= 4 ? 2 : 3);
+    property <int> mini-cap: mini-cols * mini-rows;
+    property <bool> mini-over: total > mini-cap;
+    property <length> mini-cell-w: cols * 48px / mini-cols;
+    property <length> mini-cell-h: cell-h / (total <= 4 ? 2 : 3);
+    property <length> mini-x: (root.width - cols * 48px) / 2;
     ta := TouchArea {
         clicked => { root.open(); }
         for ic[i] in icons: Rectangle {
-            visible: over ? i < cap - 1 : i < cap;
+            visible: !mini && (over ? i < cap - 1 : i < cap);
             x: grid-x + mod(i, cols) * 48px - 4px;
             y: pad-top + floor(i / cols) * cell-h - 3px;
             width: 44px;
@@ -1426,9 +1436,30 @@ export component Tile inherits Window {
                 height: 36px;
             }
         }
+        // mini preview icons (not clickable: the whole tile is one TouchArea)
+        for ic[i] in icons: Image {
+            visible: mini && (mini-over ? i < mini-cap - 1 : i < mini-cap);
+            x: mini-x + mod(i, mini-cols) * mini-cell-w + 1px;
+            y: pad-top - 3px + floor(i / mini-cols) * mini-cell-h + 1px;
+            source: ic;
+            width: mini-cell-w - 2px;
+            height: mini-cell-h - 2px;
+        }
+        if mini && mini-over: Text {
+            x: mini-x + mod(mini-cap - 1, mini-cols) * mini-cell-w;
+            y: pad-top - 3px + floor((mini-cap - 1) / mini-cols) * mini-cell-h;
+            width: mini-cell-w;
+            height: mini-cell-h;
+            text: "+" + (total - mini-cap + 1);
+            font-size: 8px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: dark ? #ffffffc0 : #1b1b1bc0;
+        }
         // "+N": part of the tile itself (no hover of its own): hover lights the whole tile, drag moves it.
         // Soft squircle behind it = reads as a cell, like the panel's "+N" slot.
-        if over: Rectangle {
+        if over && !mini: Rectangle {
             x: grid-x + mod(cap - 1, cols) * 48px + 2px;
             y: pad-top + floor((cap - 1) / cols) * cell-h + 2px;
             width: 32px;
@@ -1436,7 +1467,7 @@ export component Tile inherits Window {
             border-radius: 9px;
             background: dark ? #ffffff14 : #0000000d;
         }
-        if over: Text {
+        if over && !mini: Text {
             x: grid-x + mod(cap - 1, cols) * 48px - 4px;
             y: pad-top + floor((cap - 1) / cols) * cell-h - 3px;
             width: 44px;
