@@ -430,8 +430,18 @@ unsafe extern "system" fn tray_wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
 /// glass: 0 dense .. 4 clear (how much of the wallpaper shows through the tint).
 /// blur: 0 weak .. 4 strong (box radius in downscaled px).
 pub fn wallpaper_blur(r: RECT, dark: bool, glass: i32, blur: i32) -> Option<Image> {
+    wallpaper_copy(r, dark, glass, blur, false)
+}
+
+/// Plain (untinted, unblurred) wallpaper copy under `r`: tile name-label strip on
+/// Windows 10, where a transparent strip renders solid white instead of see-through.
+pub fn wallpaper_plain(r: RECT) -> Option<Image> {
+    wallpaper_copy(r, false, 4, 0, true)
+}
+
+fn wallpaper_copy(r: RECT, dark: bool, glass: i32, blur: i32, plain: bool) -> Option<Image> {
     const DOWN: f64 = 4.0; // work at 1/4 size: cheap, and blur hides it
-    let radius = [0usize, 1, 3, 5, 8][blur.clamp(0, 4) as usize];
+    let radius = if plain { 0 } else { [0usize, 1, 3, 5, 8][blur.clamp(0, 4) as usize] };
     let margin = (radius as i32 * 3).max(2); // extra pixels so blur near edges uses real neighbours
     unsafe {
         let mut wp = [0u16; 260];
@@ -492,7 +502,7 @@ pub fn wallpaper_blur(r: RECT, dark: bool, glass: i32, blur: i32) -> Option<Imag
         let cy = (ty0 - y0).clamp(0, h as i32 - 1) as usize;
         let cw = ((tx1 - tx0) as usize).min(w - cx).max(1);
         let ch = ((ty1 - ty0) as usize).min(h - cy).max(1);
-        let k = [0.62, 0.48, 0.34, 0.20, 0.08][glass.clamp(0, 4) as usize];
+        let k = if plain { 0.0 } else { [0.62, 0.48, 0.34, 0.20, 0.08][glass.clamp(0, 4) as usize] };
         let tint = if dark { 32.0 } else { 243.0 };
         let mut pb = SharedPixelBuffer::<Rgba8Pixel>::new(cw as u32, ch as u32);
         for (i, px) in pb.make_mut_slice().iter_mut().enumerate() {

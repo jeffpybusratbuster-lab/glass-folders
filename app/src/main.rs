@@ -1216,6 +1216,7 @@ pub(crate) fn set_opt(key: &str, v: i32) {
             let (w, h) = plat::tile_size(c, rows, sc);
             t.set_named(s.tnames);
             t.window().set_size(PhysicalSize::new(w as u32, h as u32));
+            reblur(t, gl.dark.get(), s.glass, s.blur); // glass/label split moved
             let mut cfg = model::load_cfg(d);
             cfg.tile = Some([r.left, r.top, w, h]);
             let _ = model::save_cfg(d, &cfg);
@@ -2169,9 +2170,20 @@ fn reblur(t: &Tile, dark: bool, glass: i32, blur: i32) {
     }
     let p = t.window().position();
     let sz = t.window().size();
-    let r = RECT { left: p.x, top: p.y, right: p.x + sz.width as i32, bottom: p.y + sz.height as i32 };
+    // glass covers only the tile box; the name label below it gets a plain
+    // wallpaper copy (a transparent strip renders white on Windows 10)
+    let named = g().set.borrow().tnames;
+    let label_h = if named { (24.0 * t.window().scale_factor()).round() as i32 } else { 0 };
+    let glass_bottom = p.y + sz.height as i32 - label_h;
+    let r = RECT { left: p.x, top: p.y, right: p.x + sz.width as i32, bottom: glass_bottom };
     if let Some(img) = win::wallpaper_blur(r, dark, glass, blur) {
         t.set_backdrop(img);
+    }
+    if named {
+        let lr = RECT { left: p.x, top: glass_bottom, right: p.x + sz.width as i32, bottom: p.y + sz.height as i32 };
+        if let Some(img) = win::wallpaper_plain(lr) {
+            t.set_label_backdrop(img);
+        }
     }
 }
 
