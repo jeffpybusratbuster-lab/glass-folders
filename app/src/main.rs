@@ -1110,12 +1110,18 @@ fn rekey_folder(old: &Path, new: &Path) {
             t.set_name(name.clone().into());
         }
     }
-    if let Some(items) = g().tile_items.borrow_mut().remove(old) {
+    // NB: the remove must finish (dropping its RefMut) before the insert
+    // borrows again; `if let Some(x) = borrow_mut().remove(..)` keeps the
+    // temporary alive for the whole block and panics on the second borrow.
+    let items = g().tile_items.borrow_mut().remove(old);
+    if let Some(items) = items {
         g().tile_items.borrow_mut().insert(new.to_path_buf(), items);
     }
-    if let Some(wait) = g().tile_wait.borrow_mut().remove(old) {
+    let wait = g().tile_wait.borrow_mut().remove(old);
+    if let Some(wait) = wait {
         g().tile_wait.borrow_mut().insert(new.to_path_buf(), wait);
     }
+    desk::diag(&format!("rename {} -> {}", old.display(), new.display()));
     desk::rename_folder(old, new);
     {
         let mut s = g().set.borrow_mut();
