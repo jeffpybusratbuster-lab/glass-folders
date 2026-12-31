@@ -1367,6 +1367,7 @@ export component Tile inherits Window {
     in property <bool> named: true; // name strip under icons; off = square cells, even edges
     in property <bool> drop-hot; // a shortcut dragged out of a folder window is over this tile
     callback open(); // any click on the tile only opens the panel; icons launch from inside it
+    callback menu(); // right click: Open / Rename folder
 
     // size comes from Rust, snapped to whole cells (plat.rs tile_size: w = cols*48+12, h = rows*42+30 or rows*48+12)
     // floor: while a resize is dragged the size is free -> only whole cells that fit are shown
@@ -1420,7 +1421,20 @@ export component Tile inherits Window {
     property <length> mini-cell-h: cell-h / (total <= 4 ? 2 : 3);
     property <length> mini-x: (root.width - cols * 48px) / 2;
     ta := TouchArea {
-        clicked => { root.open(); }
+        property <bool> right-down;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                right-down = true;
+                root.menu();
+            }
+        }
+        clicked => {
+            if (right-down) {
+                right-down = false;
+            } else {
+                root.open();
+            }
+        }
         for ic[i] in icons: Rectangle {
             visible: !mini && (over ? i < cap - 1 : i < cap);
             x: grid-x + mod(i, cols) * 48px - 4px;

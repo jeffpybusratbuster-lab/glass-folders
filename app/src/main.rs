@@ -991,6 +991,86 @@ fn ask_rename(o: Owner, path: PathBuf, root: PathBuf) {
     ask.invoke_start();
 }
 
+/// Right click on a tile: Open / Rename folder (the real desktop folder).
+fn tile_menu(dir: PathBuf) {
+    hide_hint();
+    let Some(hwnd) = g().tiles.borrow().iter().find(|(x, _)| x == &dir).and_then(|(_, t)| plat::hwnd_of(t.window())) else {
+        return;
+    };
+    let en = g().set.borrow().en();
+    let items = vec![
+        (1, if en { "Open".to_string() } else { "Открыть".to_string() }, true),
+        (2, if en { "Rename folder".to_string() } else { "Переименовать папку".to_string() }, true),
+    ];
+    g().modal.set(true);
+    let id = plat::take_menu_pick().unwrap_or_else(|| win::popup_menu(hwnd, &items, g().dark.get()));
+    match id {
+        1 => {
+            g().modal.set(false);
+            if let Some((p, a)) = main_panel() {
+                open_folder(&p, &a, &dir);
+            }
+        }
+        2 => ask_rename_folder(dir), // box closes -> modal off
+        _ => g().modal.set(false),
+    }
+}
+
+/// Rename box for a desktop folder; Enter renames the folder itself
+/// (.glassfolder.json inside moves with it, sync rebuilds the tile in place).
+fn ask_rename_folder(dir: PathBuf) {
+    let ask = g().ask.borrow();
+    let Some(ask) = ask.as_ref() else {
+        g().modal.set(false);
+        return;
+    };
+    ask.set_dark(g().dark.get());
+    ask.set_text(model::name_of(&dir).into());
+    let s = ask.window().scale_factor();
+    let (w, h) = (px(280.0, s), px(44.0, s));
+    let c = plat::cursor_pos();
+    let wa = win::work_area();
+    let x = (c.x - w / 2).clamp(wa.left, (wa.right - w).max(wa.left));
+    let y = (c.y + px(12.0, s)).clamp(wa.top, (wa.bottom - h).max(wa.top));
+    ask.window().set_position(PhysicalPosition::new(x, y));
+    let open = Rc::new(Cell::new(true));
+    ask.on_done(move |ok, typed| {
+        if !open.replace(false) {
+            return;
+        }
+        let dir = dir.clone();
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            if let Some(a) = g().ask.borrow().as_ref() {
+                let _ = a.hide();
+            }
+            g().modal.set(false);
+            if ok {
+                match shell::rename_folder(&dir, &typed) {
+                    Some(np) if np != dir => {
+                        if let Some(desktop) = dir.parent() {
+                            sync_desktop(desktop);
+                        }
+                    }
+                    Some(_) => {}
+                    None => {
+                        let en = g().set.borrow().en();
+                        if let Some(hwnd) = g().tiles.borrow().iter().find(|(x, _)| x == &dir).and_then(|(_, t)| plat::hwnd_of(t.window())) {
+                            let (title, text) = if en {
+                                ("Rename folder", "That name is empty, invalid, or already taken by another folder.")
+                            } else {
+                                ("Переименовать папку", "Имя пустое, недопустимое или уже занято другой папкой.")
+                            };
+                            shell::confirm(hwnd, title, text);
+                        }
+                    }
+                }
+            }
+        });
+    });
+    let _ = ask.show();
+    plat::activate(ask.window());
+    ask.invoke_start();
+}
 
 /// Folder icons back to their spots; nothing left to restore next start.
 fn give_back_icons() {
@@ -1227,6 +1307,14 @@ fn add_tile(
             if let Some((p, a)) = main_panel() {
                 open_folder(&p, &a, &d);
             }
+        });
+    }
+    {
+        let d = dir.clone();
+        t.on_menu(move || {
+            let d = d.clone();
+            // deferred: popup menu from inside the pointer handler
+            slint::Timer::single_shot(Duration::ZERO, move || tile_menu(d));
         });
     }
     if let Some(h) = plat::hwnd_of(t.window()) {

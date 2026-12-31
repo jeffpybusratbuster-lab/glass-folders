@@ -138,6 +138,40 @@ pub fn rename(path: &Path, new_stem: &str) -> Option<PathBuf> {
     }
 }
 
+/// Rename a folder to the full typed name (dots kept). None on empty/invalid
+/// name, a name that already exists beside it, or a failed rename.
+pub fn rename_folder(path: &Path, typed: &str) -> Option<PathBuf> {
+    let clean: String = typed
+        .trim()
+        .chars()
+        .filter(|&c| {
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+        })
+        .collect();
+    let clean = clean.trim().trim_end_matches('.').trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let parent = path.parent()?;
+    let target = parent.join(clean);
+    if path.file_name() == target.file_name() {
+        return Some(path.to_path_buf());
+    }
+    let same_ci = path.file_name().is_some_and(|n| {
+        n.to_string_lossy().to_lowercase() == clean.to_lowercase()
+    });
+    if !same_ci && target.exists() {
+        return None;
+    }
+    match std::fs::rename(path, &target) {
+        Ok(()) => Some(target),
+        Err(e) => {
+            eprintln!("glass-folders: rename folder {} -> {}: {e}", path.display(), target.display());
+            None
+        }
+    }
+}
+
 /// Show the system PickIconDlg for a `.lnk` or `.url` shortcut and persist the chosen icon.
 pub fn pick_icon(owner: HWND, path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
