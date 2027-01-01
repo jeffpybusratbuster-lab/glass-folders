@@ -407,7 +407,6 @@ export component NoteWidget inherits Window {
             x: glass-x + 7px; y: 6px;
             width: glass-w - 14px; height: glass-h - 12px;
             text: preview-body;
-            font-size: 9px; line-height: 1.25;
             color: ink-soft;
             wrap: word-wrap; overflow: elide;
         }
@@ -567,7 +566,6 @@ export component NoteWidget inherits Window {
                 width: parent.width;
                 text: note-body == "" ? (en ? "Click to write…" : "Klik untuk menulis…") : note-body;
                 font-size: 13.5px;
-                line-height: 1.35;
                 color: note-body == "" ? #5c4a0080 : ink;
                 font-italic: note-body == "";
                 wrap: word-wrap;
@@ -618,7 +616,6 @@ export component NoteWidget inherits Window {
                 single-line: false;
                 wrap: word-wrap;
                 font-size: 13.5px;
-                line-height: 1.35;
                 color: ink;
                 selection-background-color: #e0be4e80;
                 edited => { root.body-edited(self.text); }
