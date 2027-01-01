@@ -1386,6 +1386,7 @@ fn diag_tile(dir: &Path, t: &Tile) {
 /// every tile re-reads the metrics, re-sizes to its cells and, with snap on,
 /// re-lands its glass exactly on the new icon lattice.
 fn relayout_tiles() {
+    widgets_ui::relayout_collapsed_notes();
     let (dark, glass, blur, snap) = {
         let s = g().set.borrow();
         (g().dark.get(), s.glass, s.blur, s.snap)

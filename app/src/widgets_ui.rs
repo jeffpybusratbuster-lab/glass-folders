@@ -121,6 +121,63 @@ fn apply_rect(window: &slint::Window, r: [i32; 4]) {
     window.set_position(PhysicalPosition::new(r[0], r[1]));
 }
 
+/// Push desktop icon/label metrics into a note tile (logical px for Slint).
+fn push_note_tile_metrics(w: &NoteWidget) {
+    let s = w.window().scale_factor();
+    let m = plat::desk_metrics();
+    let (gap, text_h, strip) = plat::label_strip_px();
+    w.set_icon_w(m.icon as f32 / s);
+    w.set_label_font(m.font as f32 / s);
+    w.set_label_weight(m.weight);
+    w.set_label_family(m.family.into());
+    w.set_label_gap(gap as f32 / s);
+    w.set_label_text_h(text_h as f32 / s);
+    w.set_label_strip(strip as f32 / s);
+}
+
+/// Collapsed note rect: one desktop icon cell, snapped onto the icon grid.
+fn note_tile_rect(full: [i32; 4], s: f32, wa: RECT) -> [i32; 4] {
+    let (w, h) = plat::icon_tile_size(s);
+    let (x, y) = if g().set.borrow().snap { plat::snap_pos(full[0], full[1], w, s) } else { (full[0], full[1]) };
+    [x.clamp(wa.left, (wa.right - w).max(wa.left)), y.clamp(wa.top, (wa.bottom - h).max(wa.top)), w, h]
+}
+
+/// Frosted-wallpaper backdrop for the collapsed note's glass box (Windows 10).
+fn note_tile_backdrop(w: &NoteWidget) {
+    if !win::fake_glass() { return; }
+    let Some(r) = plat::rect_of(w.window()) else { return };
+    let s = w.window().scale_factor();
+    let inset = plat::glass_inset_px(r.right - r.left, s);
+    let glass = RECT { left: r.left + inset, top: r.top, right: r.right - inset, bottom: r.bottom - plat::label_h_px(s) };
+    let (glass_lvl, blur) = { let st = g().set.borrow(); (st.glass, st.blur) };
+    if let Some(img) = win::wallpaper_blur(glass, g().dark.get(), glass_lvl, blur) {
+        w.set_backdrop(img);
+    }
+}
+
+/// Short plain-text excerpt shown inside the collapsed note tile.
+fn note_preview_body(md: &str) -> String {
+    md.lines().map(|l| l.trim().trim_start_matches('#').trim())
+        .filter(|l| !l.is_empty()).take(4).collect::<Vec<_>>().join("\n")
+}
+
+/// Desktop grid/metrics changed: collapsed notes re-size/re-snap like folder tiles.
+pub(crate) fn relayout_collapsed_notes() {
+    let wins: Vec<(String, NoteWidget)> = wg().notes.borrow().iter()
+        .filter(|n| n.collapsed).map(|n| (n.id.clone(), n.win.clone_strong())).collect();
+    for (id, w) in wins {
+        push_note_tile_metrics(&w);
+        let s = w.window().scale_factor();
+        let cur = plat::rect_of(w.window()).map(|r| [r.left, r.top, r.right - r.left, r.bottom - r.top]).unwrap_or([0, 0, 0, 0]);
+        let wa = win::work_area_for_rect(rect4_to_win(cur));
+        let r = note_tile_rect(cur, s, wa);
+        apply_rect(w.window(), r);
+        note_tile_backdrop(&w);
+        if let Some(rec) = wg().store.borrow_mut().get_mut(&id) { rec.rect[0] = r[0]; rec.rect[1] = r[1]; }
+    }
+    save_store_now();
+}
+
 // ---------- Panel pinned-chrome helpers ----------
 
 /// Current (pad, top) logical offsets of `panel` (must match app.slint Panel).
@@ -286,6 +343,7 @@ pub(crate) fn on_settings_changed(s: &model::Settings) {
     for id in note_ids {
         render_note_by_id(&id);
     }
+    relayout_collapsed_notes();
     for p in wg().photos.borrow().iter() {
         p.win.set_glass(s.glass);
         p.win.set_en(en);
@@ -412,6 +470,8 @@ fn spawn_note(rec: widgets::WidgetRecord, md: String, start_edit: bool) -> Resul
     w.set_collapsed(rec.collapsed);
     w.set_text(md.clone().into());
     w.set_preview_title(markdown::note_preview_title(&md, en).into());
+    w.set_preview_body(note_preview_body(&md).into());
+    push_note_tile_metrics(&w);
     w.set_editing(false);
     w.set_chrome_open(false);
 
@@ -420,9 +480,9 @@ fn spawn_note(rec: widgets::WidgetRecord, md: String, start_edit: bool) -> Resul
     let full = widgets::clamp_widget_rect(rec.rect, wa, px(NOTE_MIN_W as f32, s), px(NOTE_MIN_H as f32, s));
     if rec.collapsed {
         plat::set_compact_frame(w.window(), true, dark);
-        let ch = px(COLLAPSED_H, s);
-        let cr = widgets::clamp_widget_rect([full[0], full[1], full[2], ch], wa, px(NOTE_MIN_W as f32, s), ch);
-        apply_rect(w.window(), cr);
+        plat::set_layered(w.window(), true);
+        apply_rect(w.window(), note_tile_rect(full, s, wa));
+        note_tile_backdrop(&w);
     } else {
         apply_rect(w.window(), full);
     }
@@ -511,6 +571,7 @@ fn render_note_by_id(id: &str) {
     win.set_rendered_w(out.logical_w);
     win.set_rendered_h(out.logical_h);
     win.set_preview_title(markdown::note_preview_title(&md, en).into());
+    win.set_preview_body(note_preview_body(&md).into());
     if let Some(entry) = wg().notes.borrow_mut().iter_mut().find(|n| n.id == id) {
         entry.hits = out.hits;
     }
@@ -598,6 +659,7 @@ fn on_note_text_edited(id: &str, text: &str) {
     let en = g().set.borrow().en();
     if let Some(entry) = wg().notes.borrow().iter().find(|n| n.id == id) {
         entry.win.set_preview_title(markdown::note_preview_title(text, en).into());
+        entry.win.set_preview_body(note_preview_body(text).into());
     }
 }
 
@@ -659,10 +721,14 @@ fn toggle_note_collapse(id: &str) {
     let wa = win::work_area_for_rect(rect4_to_win(full_rect));
     if collapsing {
         plat::set_compact_frame(win.window(), true, dark);
-        let ch = px(COLLAPSED_H, s);
-        let cr = widgets::clamp_widget_rect([full_rect[0], full_rect[1], full_rect[2], ch], wa, px(NOTE_MIN_W as f32, s), ch);
-        apply_rect(win.window(), cr);
+        plat::set_layered(win.window(), true);
+        push_note_tile_metrics(&win);
+        let r = note_tile_rect(full_rect, s, wa);
+        apply_rect(win.window(), r);
+        note_tile_backdrop(&win);
+        if let Some(rec) = wg().store.borrow_mut().get_mut(id) { rec.rect[0] = r[0]; rec.rect[1] = r[1]; }
     } else {
+        plat::set_layered(win.window(), false);
         plat::set_compact_frame(win.window(), false, dark);
         let er = widgets::clamp_widget_rect(full_rect, wa, px(NOTE_MIN_W as f32, s), px(NOTE_MIN_H as f32, s));
         apply_rect(win.window(), er);
@@ -693,6 +759,21 @@ fn delete_note(id: &str) {
 
 fn on_note_moved(id: &str, r: RECT) {
     let collapsed = wg().notes.borrow().iter().find(|n| n.id == id).is_some_and(|n| n.collapsed);
+    if collapsed {
+        // land on the desktop icon grid like a folder tile, refresh frosted backdrop
+        let win = wg().notes.borrow().iter().find(|n| n.id == id).map(|n| n.win.clone_strong());
+        if let Some(win) = win {
+            let s = win.window().scale_factor();
+            let wa = win::work_area_for_rect(r);
+            let want = note_tile_rect([r.left, r.top, r.right - r.left, r.bottom - r.top], s, wa);
+            if want != [r.left, r.top, r.right - r.left, r.bottom - r.top] {
+                apply_rect(win.window(), want);
+                if let Some(rec) = wg().store.borrow_mut().get_mut(id) { rec.rect[0] = want[0]; rec.rect[1] = want[1]; }
+                save_store_now();
+            }
+            note_tile_backdrop(&win);
+        }
+    }
     let mut width_changed = false;
     {
         let mut store = wg().store.borrow_mut();

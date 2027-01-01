@@ -289,7 +289,17 @@ export component NoteWidget inherits Window {
     in-out property <bool> editing: false;
     in-out property <bool> collapsed: false;
     in property <string> preview-title;
+    in property <string> preview-body;
     in-out property <bool> cp-open: false;
+    // collapsed = icon tile (same geometry as a 1x1 folder tile, from Rust metrics)
+    in property <image> backdrop;
+    in property <length> icon-w: 56px;
+    in property <length> label-font: 14px;
+    in property <int> label-weight: 400;
+    in property <string> label-family: "Segoe UI";
+    in property <length> label-gap: 3px;
+    in property <length> label-text-h: 42px;
+    in property <length> label-strip: 48px;
 
     out property <length> view-x: 8px;
     out property <length> view-y: chrome-open ? 36px : 8px;
@@ -341,45 +351,60 @@ export component NoteWidget inherits Window {
         }
     }
 
-    // Base glass plate + optional tint overlay
-    Rectangle {
+    // Base glass plate + optional tint overlay (expanded only; collapsed is a tile)
+    if !collapsed: Rectangle {
+        x: 0; y: 0; width: parent.width; height: parent.height;
         border-radius: 8px;
-        background: collapsed
-            ? (dark ? #242424f2 : #f6f6f6f2)
-            : (dark ? #202020 : #f3f3f3).with-alpha(matte);
+        background: (dark ? #202020 : #f3f3f3).with-alpha(matte);
         border-width: 1px;
         border-color: colored ? tint.with-alpha(0.45) : (dark ? #ffffff24 : #ffffff68);
     }
-    if colored: Rectangle {
+    if !collapsed && colored: Rectangle {
+        x: 0; y: 0; width: parent.width; height: parent.height;
         border-radius: 8px;
         background: tint.with-alpha(dark ? 0.16 : 0.12);
     }
 
-    // Collapsed strip (width x 36px): click expands back, drag moves
+    // Collapsed = icon tile: glass box the size of one desktop icon, title below
+    // it like a desktop label. Click opens the note, drag moves (snaps to grid).
     if collapsed: Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        if colored: Rectangle {
-            x: 10px;
-            y: 13px;
-            width: 10px;
-            height: 10px;
-            border-radius: 5px;
-            background: tint;
+        x: 0; y: 0; width: parent.width; height: parent.height;
+        property <length> glass-w: min(parent.width, icon-w);
+        property <length> glass-x: (parent.width - glass-w) / 2;
+        property <length> glass-h: parent.height - label-strip;
+        Rectangle {
+            x: glass-x; y: 0; width: glass-w; height: glass-h;
+            border-radius: 14px; clip: true;
+            Image { x: 0; y: 0; width: parent.width; height: parent.height; source: backdrop; image-fit: fill; }
+        }
+        Rectangle {
+            x: glass-x; y: 0; width: glass-w; height: glass-h;
+            border-radius: 14px;
+            background: colored ? tint.with-alpha(0.28) : (dark ? #202020 : #f3f3f3).with-alpha(matte);
+            border-width: 1px;
+            border-color: colored ? tint.with-alpha(0.7) : (dark ? #ffffff30 : #ffffff90);
         }
         Text {
-            x: colored ? 28px : 12px;
-            y: 0;
-            width: parent.width - self.x - 12px;
-            height: parent.height;
-            text: preview-title;
-            font-size: 12px;
-            font-weight: 600;
-            color: fg;
-            vertical-alignment: center;
-            overflow: elide;
+            x: glass-x + 7px; y: 6px;
+            width: glass-w - 14px; height: glass-h - 12px;
+            text: preview-body;
+            font-size: 9px; line-height: 1.25;
+            color: dark ? #ffffffd8 : #1b1b1bd8;
+            wrap: word-wrap; overflow: elide;
+        }
+        // alpha-1 catcher so the label strip takes clicks on the layered window
+        Rectangle { x: 0; y: glass-h; width: parent.width; height: label-strip; background: #00000001; }
+        Text {
+            x: 1px; y: glass-h + label-gap + 1px; width: parent.width; height: label-text-h;
+            text: preview-title; font-family: label-family; font-size: label-font;
+            font-weight: label-weight; wrap: word-wrap; overflow: elide;
+            horizontal-alignment: center; color: #000000c0;
+        }
+        Text {
+            x: 0; y: glass-h + label-gap; width: parent.width; height: label-text-h;
+            text: preview-title; font-family: label-family; font-size: label-font;
+            font-weight: label-weight; wrap: word-wrap; overflow: elide;
+            horizontal-alignment: center; color: #ffffff;
         }
         TouchArea {
             mouse-cursor: pointer;
@@ -391,11 +416,7 @@ export component NoteWidget inherits Window {
                     root.move-start();
                 }
             }
-            clicked => {
-                if (!dragging) {
-                    root.toggle-collapse();
-                }
-            }
+            clicked => { if (!dragging) { root.toggle-collapse(); } }
             pointer-event(e) => {
                 if (dragging && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel)) {
                     dragging = false;

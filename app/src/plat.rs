@@ -326,6 +326,33 @@ pub fn tile_size(cols: i32, rows: i32, s: f32) -> (i32, i32) {
     (((cols as f32 * CELL_W + PAD_W) * s).round() as i32, ((rows as f32 * ch + ph) * s).round() as i32)
 }
 
+/// Collapsed-note tile size (physical px): always the named 1x1 geometry — one
+/// desktop grid cell wide, icon-sized glass + label strip — whatever tnames says.
+pub fn icon_tile_size(s: f32) -> (i32, i32) {
+    let icon = desk_metrics().icon;
+    match desk_grid() {
+        Some((sp, _)) => (sp.x, icon.min(sp.x) + label_h_px(s)),
+        None => (icon, icon + label_h_px(s)),
+    }
+}
+
+/// Layered presentation on/off for a window that is not a folder tile (collapsed
+/// note tile on the fake-glass path: label area must be truly transparent).
+pub fn set_layered(window: &slint::Window, on: bool) {
+    if let Some(g) = find(window) {
+        let layered = on && crate::win::fake_glass() && !offscreen();
+        if g.layered.get() == layered { return; }
+        g.layered.set(layered);
+        let hwnd = g.hwnd.get();
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let n = if layered { ex | WS_EX_LAYERED.0 as isize } else { ex & !(WS_EX_LAYERED.0 as isize) };
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, n);
+            let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+    }
+}
+
 /// Snap a tile size (physical px) to whole cells, min 1x1.
 pub fn snap_size(w: i32, h: i32, s: f32) -> (i32, i32) {
     let (c, r) = tile_cells(w, h, s);
