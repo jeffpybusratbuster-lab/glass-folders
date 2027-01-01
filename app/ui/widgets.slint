@@ -576,7 +576,7 @@ export component NoteWidget inherits Window {
                 x: 0; y: 0;
                 width: parent.width;
                 height: max(flick.height, body-text.preferred-height);
-                mouse-cursor: text;
+                mouse-cursor: MouseCursor.text;
                 clicked => { root.start-edit(false); }
             }
         }
