@@ -1,23 +1,5 @@
 // Кратко: виджеты рабочего стола v1.2 — фото (PhotoWidget), заметка (NoteWidget) и всплывающая панель форматирования (NoteToolbar).
 
-component ColorDot inherits Rectangle {
-    in property <color> c;
-    in property <bool> empty;
-    in property <bool> dark;
-    in property <length> size: 14px;
-    callback clicked;
-    width: size;
-    height: size;
-    border-radius: size / 2;
-    background: empty ? transparent : c;
-    border-width: ta.has-hover ? 2px : (empty ? 1.5px : 1px);
-    border-color: ta.has-hover ? (dark ? #ffffffd0 : #000000a0) : empty ? (dark ? #ffffff80 : #00000060) : #00000030;
-    ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => { root.clicked(); }
-    }
-}
-
 component WBtn inherits Rectangle {
     in property <string> glyph;
     in property <length> glyph-size: 11px;
@@ -268,12 +250,45 @@ export component PhotoWidget inherits Window {
     }
 }
 
+// Yellow sticky note button: dark glyph on the yellow header, no dark chip.
+component YBtn inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> danger;
+    callback clicked;
+    width: 26px;
+    height: 26px;
+    border-radius: 6px;
+    background: ta.pressed
+        ? (danger ? #c42b1c : #00000030)
+        : ta.has-hover
+            ? (danger ? #c42b1cd8 : #0000001c)
+            : transparent;
+    Text {
+        text: glyph;
+        font-family: "Segoe Fluent Icons";
+        font-size: 11px;
+        color: (danger && (ta.has-hover || ta.pressed)) ? #ffffff : #5c4a00;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// Yellow sticky note (GlassDesk-style): yellow paper, bold title in the top
+// strip (drag from there, click it to edit the title), body below (click to
+// write). Title/body are separate fields; Rust composes them into the same
+// old .md file and autosaves on every keystroke.
 export component NoteWidget inherits Window {
     no-frame: true;
     background: transparent;
     title: "Glass Folders note";
 
     in-out property <string> text;
+    in-out property <string> note-title;
+    in-out property <string> note-body;
     in property <image> rendered;
     in property <length> rendered-w: 264px;
     in property <length> rendered-h: 32px;
@@ -301,14 +316,17 @@ export component NoteWidget inherits Window {
     in property <length> label-text-h: 42px;
     in property <length> label-strip: 48px;
 
-    out property <length> view-x: 8px;
-    out property <length> view-y: chrome-open ? 36px : 8px;
-    out property <length> view-w: max(1px, root.width - 16px);
-    out property <length> view-h: max(1px, root.height - (chrome-open ? 44px : 16px));
+    out property <length> view-x: 12px;
+    out property <length> view-y: 44px;
+    out property <length> view-w: max(1px, root.width - 24px);
+    out property <length> view-h: max(1px, root.height - 52px);
 
     callback view-click(length, length);
+    callback start-edit(bool);
     callback done-edit();
     callback text-edited(string);
+    callback title-edited(string);
+    callback body-edited(string);
     callback pick-color(color);
     callback clear-color();
     callback toggle-pin();
@@ -317,12 +335,17 @@ export component NoteWidget inherits Window {
     callback move-start();
     callback resize-start();
 
-    property <float> matte: glass == 0 ? 0.48 : glass == 1 ? 0.34 : glass == 2 ? 0.20 : glass == 3 ? 0.08 : 0.0;
-    property <color> fg: dark ? #ffffff : #1b1b1b;
-    property <color> accent: #60cdff; // light blue: also used for glyphs on the dark WBtn chip
+    property <color> paper: #fff6bf;
+    property <color> header-bg: #ffe873;
+    property <color> ink: #3a2f00;
+    property <color> ink-soft: #5c4a00;
 
     public function focus-editor() {
         ed.focus();
+    }
+
+    public function focus-title() {
+        title-ed.focus();
     }
 
     public function focus-keys() {
@@ -339,34 +362,35 @@ export component NoteWidget inherits Window {
 
     fs := FocusScope {
         key-pressed(e) => {
-            if (e.text == Key.Escape) {
-                if (cp-open) {
-                    cp-open = false;
-                } else if (editing || chrome-open) {
-                    root.done-edit();
-                }
+            if (e.text == Key.Escape && (editing || chrome-open)) {
+                root.done-edit();
                 return accept;
             }
             return reject;
         }
     }
 
-    // Base glass plate + optional tint overlay (expanded only; collapsed is a tile)
+    // Yellow paper (expanded)
     if !collapsed: Rectangle {
         x: 0; y: 0; width: parent.width; height: parent.height;
         border-radius: 8px;
-        background: (dark ? #202020 : #f3f3f3).with-alpha(matte);
+        background: paper;
         border-width: 1px;
-        border-color: colored ? tint.with-alpha(0.45) : (dark ? #ffffff24 : #ffffff68);
-    }
-    if !collapsed && colored: Rectangle {
-        x: 0; y: 0; width: parent.width; height: parent.height;
-        border-radius: 8px;
-        background: tint.with-alpha(dark ? 0.16 : 0.12);
+        border-color: #e0be4e;
+        clip: true;
+        // darker yellow title strip
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: 36px;
+            background: header-bg;
+        }
+        Rectangle {
+            x: 0; y: 35px; width: parent.width; height: 1px;
+            background: #e0be4e90;
+        }
     }
 
-    // Collapsed = icon tile: glass box the size of one desktop icon, title below
-    // it like a desktop label. Click opens the note, drag moves (snaps to grid).
+    // Collapsed = yellow sticky tile: paper square the size of one desktop
+    // icon, title below it like a desktop label. Click opens, drag moves.
     if collapsed: Rectangle {
         x: 0; y: 0; width: parent.width; height: parent.height;
         property <length> glass-w: min(parent.width, icon-w);
@@ -374,22 +398,17 @@ export component NoteWidget inherits Window {
         property <length> glass-h: parent.height - label-strip;
         Rectangle {
             x: glass-x; y: 0; width: glass-w; height: glass-h;
-            border-radius: 14px; clip: true;
-            Image { x: 0; y: 0; width: parent.width; height: parent.height; source: backdrop; image-fit: fill; }
-        }
-        Rectangle {
-            x: glass-x; y: 0; width: glass-w; height: glass-h;
-            border-radius: 14px;
-            background: colored ? tint.with-alpha(0.28) : (dark ? #202020 : #f3f3f3).with-alpha(matte);
+            border-radius: 10px;
+            background: header-bg;
             border-width: 1px;
-            border-color: colored ? tint.with-alpha(0.7) : (dark ? #ffffff30 : #ffffff90);
+            border-color: #e0be4e;
         }
         Text {
             x: glass-x + 7px; y: 6px;
             width: glass-w - 14px; height: glass-h - 12px;
             text: preview-body;
             font-size: 9px; line-height: 1.25;
-            color: dark ? #ffffffd8 : #1b1b1bd8;
+            color: ink-soft;
             wrap: word-wrap; overflow: elide;
         }
         // alpha-1 catcher so the label strip takes clicks on the layered window
@@ -425,97 +444,187 @@ export component NoteWidget inherits Window {
         }
     }
 
-    // View mode: scrollable rendered Markdown page
+    // Header: drag from the title strip, click the title to edit it.
+    // Buttons and the title input sit on top of the drag area.
+    if !collapsed: Rectangle {
+        x: 0; y: 0; width: parent.width; height: 36px;
+
+        TouchArea {
+            x: 0; y: 0;
+            width: max(1px, parent.width - (editing ? 120px : 92px));
+            height: parent.height;
+            mouse-cursor: move;
+            property <bool> dragging;
+            moved => {
+                if (!dragging && self.pressed
+                    && (abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px)) {
+                    dragging = true;
+                    root.move-start();
+                }
+            }
+            clicked => {
+                if (!dragging && !editing) {
+                    root.start-edit(true);
+                }
+            }
+            pointer-event(e) => {
+                if (dragging && (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel)) {
+                    dragging = false;
+                }
+            }
+        }
+
+        if !editing: Text {
+            x: 12px; y: 0;
+            width: max(1px, parent.width - 104px);
+            height: parent.height;
+            text: note-title == "" ? (en ? "Note" : "Catatan") : note-title;
+            font-size: 15px;
+            font-weight: 700;
+            color: note-title == "" ? #5c4a0090 : ink;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if editing: YBtn {
+            x: parent.width - 116px; y: 5px;
+            glyph: "\u{E73E}"; // checkmark Done
+            clicked => { root.done-edit(); }
+        }
+        YBtn {
+            x: parent.width - 88px; y: 5px;
+            glyph: pinned ? "\u{E77A}" : "\u{E718}";
+            clicked => { root.toggle-pin(); }
+        }
+        YBtn {
+            x: parent.width - 60px; y: 5px;
+            glyph: "\u{E70E}"; // collapse to tile
+            clicked => { root.toggle-collapse(); }
+        }
+        YBtn {
+            x: parent.width - 32px; y: 5px;
+            glyph: "\u{E8BB}"; // close X (deletes the note)
+            danger: true;
+            clicked => { root.close-widget(); }
+        }
+    }
+
+    // Title input at root level so focus-title() can always reach it.
+    if !collapsed && editing && note-title == "": Text {
+        x: 12px; y: 0;
+        width: max(1px, parent.width - 156px);
+        height: parent.height;
+        text: en ? "Title" : "Judul";
+        font-size: 15px;
+        font-weight: 700;
+        color: #5c4a0070;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    title-ed := TextInput {
+        x: 12px; y: 0;
+        width: max(1px, parent.width - 156px);
+        height: parent.height;
+        visible: editing && !collapsed;
+        enabled: editing && !collapsed;
+        text <=> root.note-title;
+        single-line: true;
+        font-size: 15px;
+        font-weight: 700;
+        color: ink;
+        vertical-alignment: center;
+        selection-background-color: #e0be4e80;
+        edited => { root.title-edited(self.text); }
+        accepted => { root.focus-editor(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                root.done-edit();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+
+    // Body, view mode: plain text, click anywhere to write.
     if !collapsed && !editing: Rectangle {
-        x: view-x;
-        y: view-y;
-        width: view-w;
-        height: view-h;
+        x: 12px; y: 44px;
+        width: max(1px, parent.width - 24px);
+        height: max(1px, parent.height - 52px);
         clip: true;
 
         flick := Flickable {
-            x: 0;
-            y: 0;
+            x: 0; y: 0;
             width: parent.width;
             height: parent.height;
             content-width: parent.width;
-            content-height: max(parent.height, rendered-h);
+            content-height: max(parent.height, body-text.preferred-height);
             content-y <=> root.scroll-y;
 
-            Image {
-                x: 0;
-                y: 0;
-                width: rendered-w;
-                height: rendered-h;
-                source: rendered;
-                image-fit: fill;
+            body-text := Text {
+                x: 0; y: 0;
+                width: parent.width;
+                text: note-body == "" ? (en ? "Click to write…" : "Klik untuk menulis…") : note-body;
+                font-size: 13.5px;
+                line-height: 1.35;
+                color: note-body == "" ? #5c4a0080 : ink;
+                font-italic: note-body == "";
+                wrap: word-wrap;
             }
 
             TouchArea {
-                x: 0;
-                y: 0;
+                x: 0; y: 0;
                 width: parent.width;
-                height: max(flick.height, rendered-h);
-                clicked => {
-                    root.view-click(self.mouse-x, self.mouse-y);
-                }
+                height: max(flick.height, body-text.preferred-height);
+                mouse-cursor: text;
+                clicked => { root.start-edit(false); }
             }
         }
     }
 
-    // Edit mode: always instantiated so focus-editor / probe-copy / apply-paste can reference `ed`
+    // Body, edit mode: always instantiated so focus-editor / probe-copy /
+    // apply-paste can reference `ed`.
     Rectangle {
         visible: !collapsed && editing;
-        x: 10px;
-        y: 38px;
-        width: max(1px, parent.width - 20px);
-        height: max(1px, parent.height - 46px);
-        border-radius: 6px;
-        background: dark ? #00000038 : #ffffff80;
-        border-width: 1px;
-        border-color: dark ? #ffffff18 : #00000014;
+        x: 12px; y: 44px;
+        width: max(1px, parent.width - 24px);
+        height: max(1px, parent.height - 52px);
         clip: true;
 
         ed-flick := Flickable {
-            x: 6px;
-            y: 6px;
-            width: max(1px, parent.width - 12px);
-            height: max(1px, parent.height - 12px);
+            x: 0; y: 0;
+            width: parent.width;
+            height: parent.height;
             content-width: self.width;
             content-height: max(self.height, ed.preferred-height + 8px);
 
-            // Placeholder under the (transparent) editor; editor stays on top for input.
-            if root.text == "": Text {
-                x: 0;
-                y: 0;
+            if root.note-body == "": Text {
+                x: 0; y: 0;
                 width: ed-flick.width;
-                text: en ? "Write Markdown…" : "Напишите заметку…";
-                font-size: 13px;
+                text: en ? "Write here…" : "Tulis di sini…";
+                font-size: 13.5px;
                 font-italic: true;
-                color: dark ? #ffffff55 : #00000055;
+                color: #5c4a0080;
                 wrap: word-wrap;
             }
 
             ed := TextInput {
-                x: 0;
-                y: 0;
+                x: 0; y: 0;
                 width: ed-flick.width;
                 height: max(ed-flick.height, self.preferred-height + 8px);
                 enabled: !collapsed && editing;
-                text <=> root.text;
+                text <=> root.note-body;
                 single-line: false;
                 wrap: word-wrap;
-                font-size: 13px;
-                color: fg;
-                selection-background-color: dark ? #60cdff70 : #005fb850;
-                edited => { root.text-edited(self.text); }
+                font-size: 13.5px;
+                line-height: 1.35;
+                color: ink;
+                selection-background-color: #e0be4e80;
+                edited => { root.body-edited(self.text); }
                 key-pressed(e) => {
                     if (e.text == Key.Escape) {
-                        if (root.cp-open) {
-                            root.cp-open = false;
-                        } else {
-                            root.done-edit();
-                        }
+                        root.done-edit();
                         return accept;
                     }
                     return reject;
@@ -524,124 +633,8 @@ export component NoteWidget inherits Window {
         }
     }
 
-    // 36px header when chrome-open
-    if !collapsed && chrome-open: Rectangle {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: 36px;
-
-        TouchArea {
-            x: 28px;
-            y: 0;
-            width: max(1px, parent.width - 148px);
-            height: parent.height;
-            mouse-cursor: move;
-            pointer-event(e) => {
-                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
-                    root.move-start();
-                }
-            }
-        }
-
-        ColorDot {
-            x: 10px;
-            y: 11px;
-            size: 14px;
-            c: tint;
-            empty: !colored;
-            dark: root.dark;
-            clicked => { root.cp-open = !root.cp-open; }
-        }
-
-        WBtn {
-            x: parent.width - 116px;
-            y: 4px;
-            glyph: "\u{E73E}"; // checkmark Done
-            glyph-color: root.accent;
-            dark: root.dark;
-            clicked => {
-                root.cp-open = false;
-                root.done-edit();
-            }
-        }
-        WBtn {
-            x: parent.width - 88px;
-            y: 4px;
-            glyph: pinned ? "\u{E77A}" : "\u{E718}";
-            glyph-color: pinned ? root.accent : root.fg;
-            dark: root.dark;
-            clicked => { root.toggle-pin(); }
-        }
-        WBtn {
-            x: parent.width - 60px;
-            y: 4px;
-            glyph: "\u{E70E}"; // collapse
-            dark: root.dark;
-            clicked => {
-                root.cp-open = false;
-                root.toggle-collapse();
-            }
-        }
-        WBtn {
-            x: parent.width - 32px;
-            y: 4px;
-            glyph: "\u{E8BB}"; // close X
-            danger: true;
-            dark: root.dark;
-            clicked => {
-                root.cp-open = false;
-                root.close-widget();
-            }
-        }
-    }
-
-    // In-window color palette overlay (exact geometry matching Panel cp: 176x64 at x=10, y=34)
-    if !collapsed && chrome-open && cp-open: Rectangle {
-        x: 10px;
-        y: 34px;
-        width: 176px;
-        height: 64px;
-        border-radius: 8px;
-        background: dark ? #2c2c2c : #fbfbfb;
-        border-width: 1px;
-        border-color: #80808040;
-        drop-shadow-blur: 14px;
-        drop-shadow-color: #00000050;
-        TouchArea {}
-        ColorDot {
-            x: 8px;
-            y: 8px;
-            size: 22px;
-            empty: true;
-            dark: root.dark;
-            Rectangle {
-                x: 10px;
-                y: 3px;
-                width: 2px;
-                height: 16px;
-                background: dark ? #ffffffa0 : #000000a0;
-            }
-            clicked => {
-                root.cp-open = false;
-                root.clear-color();
-            }
-        }
-        for c[i] in pal: ColorDot {
-            x: 8px + mod(i + 1, 6) * 28px;
-            y: 8px + floor((i + 1) / 6) * 28px;
-            size: 22px;
-            c: c;
-            dark: root.dark;
-            clicked => {
-                root.cp-open = false;
-                root.pick-color(c);
-            }
-        }
-    }
-
-    // Bottom-right resize grip: active only while chrome-open
-    if !collapsed && chrome-open: TouchArea {
+    // Bottom-right resize grip: always available on the sticky.
+    if !collapsed: TouchArea {
         x: parent.width - 18px;
         y: parent.height - 18px;
         width: 18px;
@@ -653,14 +646,12 @@ export component NoteWidget inherits Window {
             }
         }
         Path {
-            x: 5px;
-            y: 5px;
-            width: 8px;
-            height: 8px;
+            x: 5px; y: 5px;
+            width: 8px; height: 8px;
             viewbox-width: 8;
             viewbox-height: 8;
             commands: "M 8 0 L 8 8 L 0 8";
-            stroke: dark ? #ffffffa0 : #00000080;
+            stroke: #8a6d1aa0;
             stroke-width: 1.5px;
         }
     }

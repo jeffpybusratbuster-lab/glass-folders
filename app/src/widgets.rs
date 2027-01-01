@@ -399,3 +399,35 @@ pub fn photo_aspect_rect(rect: [i32; 4], aspect: f32, min_w: i32, min_h: i32, wa
     }
     clamp_widget_rect([rect[0], rect[1], (w.round() as i32).max(1), (h.round() as i32).max(1)], wa, 1, 1)
 }
+
+/// Yellow sticky note (GlassDesk-style): title + body stored in the same old
+/// `.md` file — first non-empty line is the title (a leading `#` heading
+/// marker is dropped), the rest is the body. Old notes stay readable as-is.
+pub fn split_note(md: &str) -> (String, String) {
+    let mut lines = md.lines();
+    for line in lines.by_ref() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let title = t.trim_start_matches('#').trim();
+        let title = title.strip_prefix("**").and_then(|s| s.strip_suffix("**")).unwrap_or(title);
+        let body: Vec<&str> = lines.collect();
+        let body = body.join("\n");
+        return (title.to_string(), body.trim_start_matches('\n').to_string());
+    }
+    (String::new(), String::new())
+}
+
+/// Inverse of `split_note`. An empty title with a body writes a bare `#`
+/// first line so the body's first line is not mistaken for the title later.
+pub fn compose_note(title: &str, body: &str) -> String {
+    let title = title.replace(['\n', '\r'], " ");
+    let title = title.trim();
+    match (title.is_empty(), body.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => format!("{title}\n"),
+        (true, false) => format!("#\n\n{body}"),
+        (false, false) => format!("{title}\n\n{body}"),
+    }
+}

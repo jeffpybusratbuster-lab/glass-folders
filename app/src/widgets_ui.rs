@@ -157,7 +157,9 @@ fn note_tile_backdrop(w: &NoteWidget) {
 
 /// Short plain-text excerpt shown inside the collapsed note tile.
 fn note_preview_body(md: &str) -> String {
-    md.lines().map(|l| l.trim().trim_start_matches('#').trim())
+    let (title, body) = widgets::split_note(md);
+    let src = if body.trim().is_empty() { title } else { body };
+    src.lines().map(|l| l.trim())
         .filter(|l| !l.is_empty()).take(4).collect::<Vec<_>>().join("\n")
 }
 
@@ -354,15 +356,9 @@ pub(crate) fn on_settings_changed(s: &model::Settings) {
     on_note_toolbar_setting_changed(s.note_toolbar);
 }
 
-pub(crate) fn on_note_toolbar_setting_changed(enabled: bool) {
-    if !enabled {
-        hide_toolbar();
-    } else if let Some(id) = wg().active_note.borrow().clone() {
-        let editing = wg().notes.borrow().iter().any(|n| n.id == id && n.editing && !n.collapsed);
-        if editing {
-            show_toolbar_for(&id);
-        }
-    }
+pub(crate) fn on_note_toolbar_setting_changed(_enabled: bool) {
+    // Yellow sticky notes are plain text (GlassDesk-style): no format toolbar.
+    hide_toolbar();
 }
 
 // ---------- Creation entry points ("+" menu & tray menu) ----------
@@ -469,6 +465,9 @@ fn spawn_note(rec: widgets::WidgetRecord, md: String, start_edit: bool) -> Resul
     w.set_pinned(rec.pinned);
     w.set_collapsed(rec.collapsed);
     w.set_text(md.clone().into());
+    let (note_title, note_body) = widgets::split_note(&md);
+    w.set_note_title(note_title.into());
+    w.set_note_body(note_body.into());
     w.set_preview_title(markdown::note_preview_title(&md, en).into());
     w.set_preview_body(note_preview_body(&md).into());
     push_note_tile_metrics(&w);
@@ -519,6 +518,15 @@ fn wire_note_callbacks(w: &NoteWidget, id: &str) {
 
     let id_v = id.to_string();
     w.on_view_click(move |x, y| on_note_view_click(&id_v, x, y));
+
+    let id_se = id.to_string();
+    w.on_start_edit(move |title| enter_note_edit_focus(&id_se, title));
+
+    let id_te = id.to_string();
+    w.on_title_edited(move |_| on_note_fields_edited(&id_te));
+
+    let id_be = id.to_string();
+    w.on_body_edited(move |_| on_note_fields_edited(&id_be));
 
     let id_d = id.to_string();
     w.on_done_edit(move || exit_note_edit(&id_d));
@@ -572,40 +580,28 @@ fn render_note_by_id(id: &str) {
     win.set_rendered_h(out.logical_h);
     win.set_preview_title(markdown::note_preview_title(&md, en).into());
     win.set_preview_body(note_preview_body(&md).into());
+    let (note_title, note_body) = widgets::split_note(&md);
+    win.set_note_title(note_title.into());
+    win.set_note_body(note_body.into());
     if let Some(entry) = wg().notes.borrow_mut().iter_mut().find(|n| n.id == id) {
         entry.hits = out.hits;
     }
 }
 
-fn on_note_view_click(id: &str, doc_x: f32, doc_y: f32) {
-    let hit = {
-        let notes = wg().notes.borrow();
-        let Some(entry) = notes.iter().find(|n| n.id == id) else { return };
-        if entry.collapsed || entry.editing {
-            return;
-        }
-        note_render::hit_test(&entry.hits, doc_x, doc_y).cloned()
-    };
-    match hit {
-        Some(HitKind::Checkbox { idx, .. }) => {
-            let win = {
-                let notes = wg().notes.borrow();
-                let Some(entry) = notes.iter().find(|n| n.id == id) else { return };
-                entry.win.clone_strong()
-            };
-            let next = markdown::toggle_checkbox(win.get_text().as_str(), idx);
-            win.set_text(next.clone().into());
-            let _ = wg().store.borrow().write_note_md(&widgets::app_data_dir(), id, &next);
-            render_note_by_id(id);
-        }
-        Some(HitKind::Link { url }) => {
-            win::open_url(&url);
-        }
-        None => enter_note_edit(id),
-    }
+fn on_note_view_click(id: &str, _doc_x: f32, _doc_y: f32) {
+    enter_note_edit_focus(id, false);
 }
 
 fn enter_note_edit(id: &str) {
+    let title_empty = wg().notes.borrow().iter()
+        .find(|n| n.id == id)
+        .map(|n| n.win.get_note_title().trim().is_empty())
+        .unwrap_or(true);
+    enter_note_edit_focus(id, title_empty);
+}
+
+/// Click-to-write: `title` focuses the title field, otherwise the body.
+fn enter_note_edit_focus(id: &str, title: bool) {
     let prev = wg().active_note.borrow().clone();
     if let Some(old) = prev.filter(|o| o != id) {
         exit_note_edit(&old);
@@ -626,9 +622,10 @@ fn enter_note_edit(id: &str) {
     if !plat::offscreen() {
         plat::activate(win.window());
     }
-    win.invoke_focus_editor();
-    if g().set.borrow().note_toolbar {
-        show_toolbar_for(id);
+    if title {
+        win.invoke_focus_title();
+    } else {
+        win.invoke_focus_editor();
     }
 }
 
@@ -643,7 +640,12 @@ fn exit_note_edit(id: &str) {
         entry.win.set_editing(false);
         entry.win.set_chrome_open(false);
         entry.win.set_cp_open(false);
-        entry.win.get_text().to_string()
+        let md = widgets::compose_note(
+            entry.win.get_note_title().as_str(),
+            entry.win.get_note_body().as_str(),
+        );
+        entry.win.set_text(md.clone().into());
+        md
     };
     let was_active = wg().active_note.borrow().as_deref() == Some(id);
     if was_active {
@@ -654,10 +656,21 @@ fn exit_note_edit(id: &str) {
     render_note_by_id(id);
 }
 
+/// Autosave on every keystroke in either field, into the same old .md file.
+fn on_note_fields_edited(id: &str) {
+    let md = {
+        let notes = wg().notes.borrow();
+        let Some(entry) = notes.iter().find(|n| n.id == id) else { return };
+        widgets::compose_note(entry.win.get_note_title().as_str(), entry.win.get_note_body().as_str())
+    };
+    on_note_text_edited(id, &md);
+}
+
 fn on_note_text_edited(id: &str, text: &str) {
     let _ = wg().store.borrow().write_note_md(&widgets::app_data_dir(), id, text);
     let en = g().set.borrow().en();
     if let Some(entry) = wg().notes.borrow().iter().find(|n| n.id == id) {
+        entry.win.set_text(text.into());
         entry.win.set_preview_title(markdown::note_preview_title(text, en).into());
         entry.win.set_preview_body(note_preview_body(text).into());
     }
@@ -838,6 +851,7 @@ fn reposition_toolbar_for(note_id: &str) {
     apply_rect(tb.window(), [x, y, tw, th]);
 }
 
+#[allow(dead_code)] // plain-text sticky: toolbar kept for a possible comeback
 fn show_toolbar_for(note_id: &str) {
     let Some(tb) = ensure_toolbar() else { return };
     reposition_toolbar_for(note_id);
@@ -900,8 +914,7 @@ fn apply_toolbar_op(idx: i32) {
         note.window().dispatch_event(WindowEvent::KeyReleased { text: Key::LeftArrow.into() });
     }
     note.invoke_focus_editor();
-    let md = note.get_text().to_string();
-    on_note_text_edited(&id, &md);
+    on_note_fields_edited(&id);
 }
 
 // ---------- PhotoWidget ----------

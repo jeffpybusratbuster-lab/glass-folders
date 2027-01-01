@@ -683,3 +683,24 @@ fn photo_aspect_rect_grows_other_axis_for_wide_and_tall() {
     let r = widgets::photo_aspect_rect([200, 200, 200, 150], 4.0 / 3.0, 120, 90, wa());
     assert_eq!(r, [200, 200, 200, 150]);
 }
+
+// catches: yellow sticky title/body split losing or mangling an old glass note
+#[test]
+fn split_note_reads_old_notes() {
+    let (t, b) = widgets::split_note("# Catatan Contoh\n\nIni catatan Glass Folders, sayang. Klik untuk menulis, geser dari judulnya.");
+    assert_eq!(t, "Catatan Contoh");
+    assert_eq!(b, "Ini catatan Glass Folders, sayang. Klik untuk menulis, geser dari judulnya.");
+    let (t, b) = widgets::split_note("Catatan Contoh\n\nIsi baris satu\nbaris dua");
+    assert_eq!((t.as_str(), b.as_str()), ("Catatan Contoh", "Isi baris satu\nbaris dua"));
+    assert_eq!(widgets::split_note(""), (String::new(), String::new()));
+    assert_eq!(widgets::split_note("Judul saja"), ("Judul saja".into(), String::new()));
+}
+
+// catches: compose/split round-trip turning the body's first line into the title
+#[test]
+fn compose_note_round_trips() {
+    for (t, b) in [("Judul", "Isi\nlanjut"), ("", "Isi tanpa judul"), ("Judul", ""), ("", "")] {
+        let md = widgets::compose_note(t, b);
+        assert_eq!(widgets::split_note(&md), (t.to_string(), b.to_string()), "md={md:?}");
+    }
+}
