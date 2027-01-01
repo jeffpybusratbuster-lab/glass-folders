@@ -604,23 +604,32 @@ export component NoteWidget inherits Window {
             width: parent.width;
             height: max(1px, parent.height - max(43px, title-text.preferred-height + 24px));
             content-width: parent.width;
-            content-height: max(parent.height, body-text.preferred-height);
+            content-height: max(parent.height, root.rendered-h);
             content-y <=> root.scroll-y;
 
-            body-text := Text {
+            // Rendered markdown body (**bold** etc.); x offsets the
+            // renderer's 12px page padding so text aligns with the title.
+            if note-body != "": Image {
+                x: -12px; y: -10px;
+                width: root.rendered-w;
+                height: root.rendered-h;
+                source: root.rendered;
+                image-fit: fill;
+            }
+            if note-body == "": Text {
                 x: 0; y: 0;
                 width: parent.width;
-                text: note-body == "" ? (en ? "Click to write…" : "Klik untuk menulis…") : note-body;
+                text: en ? "Click to write…" : "Klik untuk menulis…";
                 font-size: 13px;
-                color: note-body == "" ? sub : ink-soft;
-                font-italic: note-body == "";
+                color: sub;
+                font-italic: true;
                 wrap: word-wrap;
             }
 
             TouchArea {
                 x: 0; y: 0;
                 width: parent.width;
-                height: max(flick.height, body-text.preferred-height);
+                height: max(flick.height, root.rendered-h);
                 mouse-cursor: MouseCursor.text;
                 clicked => { root.start-edit(false); }
             }

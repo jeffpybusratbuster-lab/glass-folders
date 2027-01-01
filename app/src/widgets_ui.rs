@@ -174,7 +174,7 @@ fn note_date(en: bool) -> String {
 fn note_preview_body(md: &str) -> String {
     let (title, body) = widgets::split_note(md);
     let src = if body.trim().is_empty() { title } else { body };
-    src.lines().map(|l| l.trim())
+    src.lines().map(|l| l.trim().replace("**", ""))
         .filter(|l| !l.is_empty()).take(4).collect::<Vec<_>>().join("\n")
 }
 
@@ -586,12 +586,15 @@ fn render_note_by_id(id: &str) {
         let Some(entry) = notes.iter().find(|n| n.id == id) else { return };
         let s = entry.win.window().scale_factor();
         let full_w = wg().store.borrow().get(id).map(|r| r.rect[2]).unwrap_or_else(|| px(NOTE_DEF_W, s));
-        let lw = (full_w as f32 / s - 16.0).max(40.0);
+        let lw = (full_w as f32 / s - 12.0).max(40.0);
         (entry.win.clone_strong(), entry.win.get_text().to_string(), lw, s)
     };
     let dark = g().dark.get();
     let en = g().set.borrow().en();
-    let out = note_render::render_note(&md, logical_w, scale, dark, en);
+    // Body only: title/date are drawn by Slint (GlassDesk look); the body
+    // goes through the markdown renderer so **bold** shows bold.
+    let (_, body_md) = widgets::split_note(&md);
+    let out = note_render::render_note(&body_md, logical_w, scale, dark, en);
     win.set_rendered(rgba_to_image(out.width, out.height, &out.rgba));
     win.set_rendered_w(out.logical_w);
     win.set_rendered_h(out.logical_h);
