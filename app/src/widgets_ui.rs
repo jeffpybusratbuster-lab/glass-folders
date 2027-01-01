@@ -142,17 +142,32 @@ fn note_tile_rect(full: [i32; 4], s: f32, wa: RECT) -> [i32; 4] {
     [x.clamp(wa.left, (wa.right - w).max(wa.left)), y.clamp(wa.top, (wa.bottom - h).max(wa.top)), w, h]
 }
 
-/// Frosted-wallpaper backdrop for the collapsed note's glass box (Windows 10).
+/// Frosted-wallpaper backdrop for a note's glass (Windows 10): the whole
+/// window when expanded (GlassDesk transparent glass body), the icon box
+/// when collapsed to a tile.
 fn note_tile_backdrop(w: &NoteWidget) {
     if !win::fake_glass() { return; }
     let Some(r) = plat::rect_of(w.window()) else { return };
-    let s = w.window().scale_factor();
-    let inset = plat::glass_inset_px(r.right - r.left, s);
-    let glass = RECT { left: r.left + inset, top: r.top, right: r.right - inset, bottom: r.bottom - plat::label_h_px(s) };
+    let glass = if w.get_collapsed() {
+        let s = w.window().scale_factor();
+        let inset = plat::glass_inset_px(r.right - r.left, s);
+        RECT { left: r.left + inset, top: r.top, right: r.right - inset, bottom: r.bottom - plat::label_h_px(s) }
+    } else {
+        r
+    };
     let (glass_lvl, blur) = { let st = g().set.borrow(); (st.glass, st.blur) };
     if let Some(img) = win::wallpaper_blur(glass, g().dark.get(), glass_lvl, blur) {
         w.set_backdrop(img);
     }
+}
+
+/// "2 January" / "2 Januari" date line under the note title (GlassDesk).
+fn note_date(en: bool) -> String {
+    let (day, month) = win::today();
+    let months_en = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+    let months_id = ["Januari","Februari","Maret","April","Mei","Juni","Juli","Agustus","September","Oktober","November","Desember"];
+    let name = if en { months_en } else { months_id }[(month.max(1).min(12) - 1) as usize];
+    format!("{day} {name}")
 }
 
 /// Short plain-text excerpt shown inside the collapsed note tile.
@@ -468,6 +483,7 @@ fn spawn_note(rec: widgets::WidgetRecord, md: String, start_edit: bool) -> Resul
     let (note_title, note_body) = widgets::split_note(&md);
     w.set_note_title(note_title.into());
     w.set_note_body(note_body.into());
+    w.set_note_date(note_date(en).into());
     w.set_preview_title(markdown::note_preview_title(&md, en).into());
     w.set_preview_body(note_preview_body(&md).into());
     push_note_tile_metrics(&w);
@@ -484,6 +500,7 @@ fn spawn_note(rec: widgets::WidgetRecord, md: String, start_edit: bool) -> Resul
         note_tile_backdrop(&w);
     } else {
         apply_rect(w.window(), full);
+        note_tile_backdrop(&w);
     }
     plat::set_pinned(w.window(), rec.pinned);
 
@@ -745,6 +762,8 @@ fn toggle_note_collapse(id: &str) {
         plat::set_compact_frame(win.window(), false, dark);
         let er = widgets::clamp_widget_rect(full_rect, wa, px(NOTE_MIN_W as f32, s), px(NOTE_MIN_H as f32, s));
         apply_rect(win.window(), er);
+        win.set_note_date(note_date(en).into());
+        note_tile_backdrop(&win);
         render_note_by_id(id);
     }
     if let Some(rec) = wg().store.borrow_mut().get_mut(id) {
@@ -803,6 +822,11 @@ fn on_note_moved(id: &str, r: RECT) {
         }
     }
     save_store_now();
+    if !collapsed {
+        if let Some(win) = wg().notes.borrow().iter().find(|n| n.id == id).map(|n| n.win.clone_strong()) {
+            note_tile_backdrop(&win);
+        }
+    }
     if width_changed && !collapsed {
         render_note_by_id(id);
     }

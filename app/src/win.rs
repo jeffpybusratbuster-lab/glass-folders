@@ -795,3 +795,10 @@ pub fn clipboard_image_rgba() -> Option<(u32, u32, Vec<u8>)> {
         decode_memory_rgba(&dib_to_bmp(&bytes)?)
     }
 }
+
+/// Local (day, month) for the note date line, like GlassDesk's
+/// App.Now.ToString("d MMMM", CurrentCulture).
+pub fn today() -> (u16, u16) {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    (t.wDay, t.wMonth)
+}

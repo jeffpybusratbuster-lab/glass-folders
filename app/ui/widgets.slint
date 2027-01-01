@@ -267,7 +267,7 @@ component YBtn inherits Rectangle {
         text: glyph;
         font-family: "Segoe Fluent Icons";
         font-size: 11px;
-        color: (danger && (ta.has-hover || ta.pressed)) ? #ffffff : #5c4a00;
+        color: (danger && (ta.has-hover || ta.pressed)) ? #ffffff : #4a3400;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
@@ -289,6 +289,7 @@ export component NoteWidget inherits Window {
     in-out property <string> text;
     in-out property <string> note-title;
     in-out property <string> note-body;
+    in property <string> note-date;
     in property <image> rendered;
     in property <length> rendered-w: 264px;
     in property <length> rendered-h: 32px;
@@ -335,10 +336,16 @@ export component NoteWidget inherits Window {
     callback move-start();
     callback resize-start();
 
-    property <color> paper: #fff6bf;
-    property <color> header-bg: #ffe873;
-    property <color> ink: #3a2f00;
-    property <color> ink-soft: #5c4a00;
+    // GlassDesk Notes widget (Stapc-svg/GlassDesk, MIT), taken from its
+    // source: WidgetsMac.cs NotesWidget.PaintCard/PaintMacBack + MacLook.cs
+    // MacCard (radius 24). Strip 38px, gradient #ffd63c -> #fac014, head
+    // ink #4a3400, title 15 semibold, date 11.5, body 13.
+    property <color> header-bg: #ffd63c;
+    property <color> ink: dark ? #ffffff : #14141c;
+    property <color> ink-soft: dark ? #d6d6dc : #3c3c42;
+    property <color> sub: dark ? #a0a6ba : #646a80;
+    property <color> head-ink: #4a3400;
+    property <float> matte: glass == 0 ? 0.48 : glass == 1 ? 0.34 : glass == 2 ? 0.20 : glass == 3 ? 0.08 : 0.0;
 
     public function focus-editor() {
         ed.focus();
@@ -370,22 +377,33 @@ export component NoteWidget inherits Window {
         }
     }
 
-    // Yellow paper (expanded)
+    // Expanded: transparent glass body (frosted wallpaper backdrop on
+    // Windows 10, native acrylic on Windows 11) with the GlassDesk yellow
+    // strip on top, corners rounded 24px like MacCard.
     if !collapsed: Rectangle {
         x: 0; y: 0; width: parent.width; height: parent.height;
-        border-radius: 8px;
-        background: paper;
-        border-width: 1px;
-        border-color: #e0be4e;
+        border-radius: 24px;
         clip: true;
-        // darker yellow title strip
-        Rectangle {
-            x: 0; y: 0; width: parent.width; height: 36px;
-            background: header-bg;
+        Image {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            source: backdrop;
+            image-fit: fill;
         }
         Rectangle {
-            x: 0; y: 35px; width: parent.width; height: 1px;
-            background: #e0be4e90;
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            background: (dark ? #202020 : #f3f3f3).with-alpha(matte);
+        }
+        // GlassDesk strip: 38px, gradient rgb(255,214,60) -> rgb(250,192,20)
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: 38px;
+            background: @linear-gradient(180deg, #ffd63c 0%, #fac014 100%);
+        }
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: parent.height;
+            border-radius: 24px;
+            border-width: 1px;
+            border-color: dark ? #ffffff2e : #ffffff96;
+            background: transparent;
         }
     }
 
@@ -399,7 +417,7 @@ export component NoteWidget inherits Window {
         Rectangle {
             x: glass-x; y: 0; width: glass-w; height: glass-h;
             border-radius: 10px;
-            background: header-bg;
+            background: @linear-gradient(180deg, #ffd63c 0%, #fac014 100%);
             border-width: 1px;
             border-color: #e0be4e;
         }
@@ -408,7 +426,7 @@ export component NoteWidget inherits Window {
             width: glass-w - 14px; height: glass-h - 12px;
             text: preview-body;
             font-size: 9px;
-            color: ink-soft;
+            color: #4a3400;
             wrap: word-wrap; overflow: elide;
         }
         // alpha-1 catcher so the label strip takes clicks on the layered window
@@ -447,7 +465,7 @@ export component NoteWidget inherits Window {
     // Header: drag from the title strip, click the title to edit it.
     // Buttons and the title input sit on top of the drag area.
     if !collapsed: Rectangle {
-        x: 0; y: 0; width: parent.width; height: 36px;
+        x: 0; y: 0; width: parent.width; height: 38px;
 
         TouchArea {
             x: 0; y: 0;
@@ -474,35 +492,45 @@ export component NoteWidget inherits Window {
             }
         }
 
-        if !editing: Text {
-            x: 12px; y: 0;
-            width: max(1px, parent.width - 104px);
-            height: parent.height;
-            text: note-title == "" ? (en ? "Note" : "Catatan") : note-title;
-            font-size: 15px;
-            font-weight: 700;
-            color: note-title == "" ? #5c4a0090 : ink;
-            vertical-alignment: center;
+        // GlassDesk "note" glyph (MyWidgets.cs WRender.Glyph): rounded rect
+        // 0.1..0.9 x 0.08..0.92 r=0.14, lines (0.3,0.36)-(0.7,0.36) and
+        // (0.3,0.58)-(0.58,0.58), in a 16px box at (18, 11).
+        Path {
+            x: 18px; y: 11px; width: 16px; height: 16px;
+            viewbox-width: 16; viewbox-height: 16;
+            commands: "M 3.84 1.28 L 12.16 1.28 Q 14.4 1.28 14.4 3.52 L 14.4 12.48 Q 14.4 14.72 12.16 14.72 L 3.84 14.72 Q 1.6 14.72 1.6 12.48 L 1.6 3.52 Q 1.6 1.28 3.84 1.28 M 4.8 5.76 L 11.2 5.76 M 4.8 9.28 L 9.28 9.28";
+            stroke: head-ink;
+            stroke-width: 1.6px;
+            fill: transparent;
+        }
+        Text {
+            x: 41px; y: 10.5px;
+            width: max(1px, parent.width - 140px);
+            height: 18px;
+            text: "Notes";
+            font-size: 13.5px;
+            font-weight: 600;
+            color: head-ink;
             overflow: elide;
         }
 
         if editing: YBtn {
-            x: parent.width - 116px; y: 5px;
+            x: parent.width - 116px; y: 6px;
             glyph: "\u{E73E}"; // checkmark Done
             clicked => { root.done-edit(); }
         }
         YBtn {
-            x: parent.width - 88px; y: 5px;
+            x: parent.width - 88px; y: 6px;
             glyph: pinned ? "\u{E77A}" : "\u{E718}";
             clicked => { root.toggle-pin(); }
         }
         YBtn {
-            x: parent.width - 60px; y: 5px;
+            x: parent.width - 60px; y: 6px;
             glyph: "\u{E70E}"; // collapse to tile
             clicked => { root.toggle-collapse(); }
         }
         YBtn {
-            x: parent.width - 32px; y: 5px;
+            x: parent.width - 32px; y: 6px;
             glyph: "\u{E8BB}"; // close X (deletes the note)
             danger: true;
             clicked => { root.close-widget(); }
@@ -511,30 +539,28 @@ export component NoteWidget inherits Window {
 
     // Title input at root level so focus-title() can always reach it.
     if !collapsed && editing && note-title == "": Text {
-        x: 12px; y: 0;
-        width: max(1px, parent.width - 156px);
-        height: parent.height;
+        x: 18px; y: 51px;
+        width: max(1px, parent.width - 36px);
+        height: 21px;
         text: en ? "Title" : "Judul";
         font-size: 15px;
-        font-weight: 700;
-        color: #5c4a0070;
-        vertical-alignment: center;
+        font-weight: 600;
+        color: sub;
         overflow: elide;
     }
 
     title-ed := TextInput {
-        x: 12px; y: 0;
-        width: max(1px, parent.width - 156px);
-        height: parent.height;
+        x: 18px; y: 51px;
+        width: max(1px, parent.width - 36px);
+        height: 21px;
         visible: editing && !collapsed;
         enabled: editing && !collapsed;
         text <=> root.note-title;
         single-line: true;
         font-size: 15px;
-        font-weight: 700;
+        font-weight: 600;
         color: ink;
-        vertical-alignment: center;
-        selection-background-color: #e0be4e80;
+        selection-background-color: #fac01480;
         edited => { root.title-edited(self.text); }
         accepted => { root.focus-editor(); }
         key-pressed(e) => {
@@ -549,15 +575,34 @@ export component NoteWidget inherits Window {
 
     // Body, view mode: plain text, click anywhere to write.
     if !collapsed && !editing: Rectangle {
-        x: 12px; y: 44px;
-        width: max(1px, parent.width - 24px);
-        height: max(1px, parent.height - 52px);
+        x: 18px; y: 51px;
+        width: max(1px, parent.width - 36px);
+        height: max(1px, parent.height - 65px);
         clip: true;
 
-        flick := Flickable {
+        // note title, whole (wraps, never elided), 15 semibold
+        title-text := Text {
             x: 0; y: 0;
             width: parent.width;
-            height: parent.height;
+            text: note-title == "" ? (en ? "Double-click to write a note." : "Klik untuk menulis catatan.") : note-title;
+            font-size: 15px;
+            font-weight: 600;
+            color: ink;
+            wrap: word-wrap;
+        }
+        Text {
+            x: 0; y: max(21px, title-text.preferred-height + 2px);
+            width: parent.width;
+            height: 16px;
+            text: note-date;
+            font-size: 11.5px;
+            color: sub;
+            overflow: elide;
+        }
+        flick := Flickable {
+            x: 0; y: max(43px, title-text.preferred-height + 24px);
+            width: parent.width;
+            height: max(1px, parent.height - max(43px, title-text.preferred-height + 24px));
             content-width: parent.width;
             content-height: max(parent.height, body-text.preferred-height);
             content-y <=> root.scroll-y;
@@ -566,8 +611,8 @@ export component NoteWidget inherits Window {
                 x: 0; y: 0;
                 width: parent.width;
                 text: note-body == "" ? (en ? "Click to write…" : "Klik untuk menulis…") : note-body;
-                font-size: 13.5px;
-                color: note-body == "" ? #5c4a0080 : ink;
+                font-size: 13px;
+                color: note-body == "" ? sub : ink-soft;
                 font-italic: note-body == "";
                 wrap: word-wrap;
             }
@@ -580,15 +625,33 @@ export component NoteWidget inherits Window {
                 clicked => { root.start-edit(false); }
             }
         }
+        // click the title to edit it
+        TouchArea {
+            x: 0; y: 0;
+            width: parent.width;
+            height: max(21px, title-text.preferred-height);
+            mouse-cursor: MouseCursor.text;
+            clicked => { root.start-edit(true); }
+        }
+    }
+
+    if !collapsed && editing: Text {
+        x: 18px; y: 72px;
+        width: max(1px, parent.width - 36px);
+        height: 16px;
+        text: note-date;
+        font-size: 11.5px;
+        color: sub;
+        overflow: elide;
     }
 
     // Body, edit mode: always instantiated so focus-editor / probe-copy /
     // apply-paste can reference `ed`.
     Rectangle {
         visible: !collapsed && editing;
-        x: 12px; y: 44px;
-        width: max(1px, parent.width - 24px);
-        height: max(1px, parent.height - 52px);
+        x: 18px; y: 94px;
+        width: max(1px, parent.width - 36px);
+        height: max(1px, parent.height - 108px);
         clip: true;
 
         ed-flick := Flickable {
@@ -602,9 +665,9 @@ export component NoteWidget inherits Window {
                 x: 0; y: 0;
                 width: ed-flick.width;
                 text: en ? "Write here…" : "Tulis di sini…";
-                font-size: 13.5px;
+                font-size: 13px;
                 font-italic: true;
-                color: #5c4a0080;
+                color: sub;
                 wrap: word-wrap;
             }
 
@@ -616,9 +679,9 @@ export component NoteWidget inherits Window {
                 text <=> root.note-body;
                 single-line: false;
                 wrap: word-wrap;
-                font-size: 13.5px;
-                color: ink;
-                selection-background-color: #e0be4e80;
+                font-size: 13px;
+                color: ink-soft;
+                selection-background-color: #fac01480;
                 edited => { root.body-edited(self.text); }
                 key-pressed(e) => {
                     if (e.text == Key.Escape) {
@@ -649,7 +712,7 @@ export component NoteWidget inherits Window {
             viewbox-width: 8;
             viewbox-height: 8;
             commands: "M 8 0 L 8 8 L 0 8";
-            stroke: #8a6d1aa0;
+            stroke: sub;
             stroke-width: 1.5px;
         }
     }
